@@ -859,8 +859,10 @@ $("barMute").onclick = () => act(() => api(`/api/bar/${current().id}/mute`, { mu
 const KEYMAP = { ArrowUp: "KEY_UP", ArrowDown: "KEY_DOWN", ArrowLeft: "KEY_LEFT", ArrowRight: "KEY_RIGHT",
   Enter: "KEY_ENTER", Backspace: "KEY_RETURN", Escape: "KEY_RETURN", h: "KEY_HOME", "+": "KEY_VOLUP", "-": "KEY_VOLDOWN", m: "KEY_MUTE" };
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = KEYMAP[e.key]; if (!k) return;
+  if (e.key === "Enter" && e.target.closest("button")) return;  // Enter presses the focused button, not the TV
+  if ($("tv").hidden) return;  // hotkeys live on the TV screen only, not in the settings, the wizard or the PIN
   const d = current(); if (!d || d.kind !== "tv") return;
   e.preventDefault(); sendKey(k);
 });
