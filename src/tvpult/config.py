@@ -178,10 +178,18 @@ def _host(table: dict, section: str) -> str:
 
 
 def _mac(table: dict, key: str, section: str) -> str:
+    """The device's MAC in one canonical form: 'aa:bb:cc:00:00:01' (lowercase, two digits per octet).
+
+    Discovery accepts short octets ('a:b:c:1:2:3', macOS), ARP and the TV's own answers too; keeping the
+    canonical form here means Wake-on-LAN and every comparison see the same string the config took.
+    """
     value = _text(table, key, section, "")
-    if value and not normalize_mac(value):
+    if not value:
+        return ""
+    hexes = normalize_mac(value)
+    if not hexes:
         raise ConfigError(code="config_bad_mac", where=f"[{section}] {key}", value=value)
-    return value
+    return ":".join(hexes[i : i + 2] for i in range(0, 12, 2))
 
 
 def _devices(raw: dict, kind: str):
