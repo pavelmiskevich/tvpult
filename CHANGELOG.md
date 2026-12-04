@@ -34,6 +34,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   explains a wrong value and asks which soundbar when there are several; a phone no longer keeps shortcut mode
   running after the window is closed; the computer's page says when the LAN address changed; Wake-on-LAN uses
   the network's real mask.
+- The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
+  the search that handed it out, so an id an older page still holds is refused with a message asking to search
+  again instead of connecting whichever TV now happens to hold that place in the list.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from
