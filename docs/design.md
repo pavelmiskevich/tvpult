@@ -79,7 +79,8 @@ in the data dir — both `%LOCALAPPDATA%\tvpult` on Windows. A missing config is
 
 `devices.toml` is safe to edit by hand, so it is checked when read (`parse_config`): sections are tables, device
 ids are `[a-z0-9_-]{1,32}` (they become page addresses and the `token-<id>.txt` file name), `host` is an IPv4
-address of a private network (never a name), MACs and the Cast UUID parse, lists are lists. A mistake is one
+address of a private network (never a name), MACs and the Cast UUID parse, lists are lists. One id never names
+a TV and a soundbar at once — the error names both sections (`[tv.room] = [soundbar.room]`). A mistake is one
 `ConfigError` naming the place (`[tv.living] host: "tv.lan" is not …`), in both languages. The command line prints
 it with the file path; `app` mode (the shortcut, no console) starts anyway and the page shows the mistake and the
 file instead of the remote — nothing is written to the file then. Every write (wizard, settings) checks the new
