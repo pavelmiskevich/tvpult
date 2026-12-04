@@ -5,7 +5,7 @@ import tomllib
 
 import pytest
 
-from tvpult import config
+from tvpult import config, i18n
 from tvpult.config import Config, TvConfig, add_tv_to_config, load_config, slugify, toml_string
 from tvpult.devices import DeviceError, Home, SamsungTv
 from tvpult.discovery import TvSighting, normalize_mac
@@ -13,6 +13,9 @@ from tvpult.server import ApiError, dispatch
 
 TV_A = "02:00:00:00:55:01"
 TV_B = "02:00:00:00:32:01"
+# The wizard's own tests use the documentation range (192.0.2.0/24), so a test can never name a real network.
+HOST_A = "192.0.2.51"
+HOST_B = "192.0.2.52"
 
 
 # --- ids and TOML ---------------------------------------------------------------------------------
@@ -99,6 +102,24 @@ def _sighting(host="192.168.1.50", mac=TV_A, year=2022, confirmed=True, note="",
     return TvSighting(host, normalize_mac(mac), "QE65", "Samsung", year, confirmed, note, note_code)
 
 
+def _tv_a():
+    return _sighting(HOST_A, TV_A)
+
+
+def _tv_b():
+    return _sighting(HOST_B, TV_B, 2017)
+
+
+def _scan(home):
+    """The candidate ids of a search — tests take them from the search, they never write one out."""
+    return [t["cid"] for t in home.setup_scan()]
+
+
+def _place(cid, number):
+    """An id of the same search but of another place in its list — one this search never gave out."""
+    return f"c{number}.{cid.split('.')[1]}"
+
+
 @pytest.fixture
 def paired(monkeypatch):
     """Pretend the TV says yes; record what was paired."""
@@ -120,14 +141,16 @@ def test_setup_needed_only_without_devices():
 
 def test_scan_gives_candidate_ids():
     home = _home([_sighting(), _sighting("192.168.1.51", TV_B, 2017)])
-    assert [t["cid"] for t in home.setup_scan()] == ["c1", "c2"]
+    ids = _scan(home)
+    assert [i.split(".")[0] for i in ids] == ["c1", "c2"]  # the place in this search
+    assert len({i.split(".")[1] for i in ids}) == 1  # and one token saying which search it is (#53)
 
 
 def test_pair_adds_the_tv_after_the_tv_agrees(paired):
     home = _home([_sighting(), _sighting("192.168.1.51", TV_B, 2017)])
-    home.setup_scan()
-    assert home.setup_pair("c1", "  Гостиная  ") == {"id": "gostinaya", "already": False}
-    assert home.setup_pair("c2", "Спальня") == {"id": "spalnya", "already": False}
+    c1, c2 = _scan(home)
+    assert home.setup_pair(c1, "  Гостиная  ") == {"id": "gostinaya", "already": False}
+    assert home.setup_pair(c2, "Спальня") == {"id": "spalnya", "already": False}
     assert paired == [("gostinaya", "192.168.1.50"), ("spalnya", "192.168.1.51")]
     cfg = load_config()
     assert cfg.tvs["gostinaya"].name == "Гостиная" and cfg.tvs["gostinaya"].mac == TV_A
@@ -138,32 +161,31 @@ def test_pair_adds_the_tv_after_the_tv_agrees(paired):
 
 def test_pair_twice_is_already_configured(paired):
     home = _home([_sighting()])
-    home.setup_scan()
-    home.setup_pair("c1", "A")
-    assert home.setup_pair("c1", "B") == {"id": "a", "already": True}
+    c1 = _scan(home)[0]
+    home.setup_pair(c1, "A")
+    assert home.setup_pair(c1, "B") == {"id": "a", "already": True}
     assert len(paired) == 1
 
 
 def test_pair_same_name_gets_unique_ids(paired):
     home = _home([_sighting(), _sighting("192.168.1.51", TV_B)])
-    home.setup_scan()
-    assert home.setup_pair("c1", "TV")["id"] == "tv"
-    assert home.setup_pair("c2", "TV")["id"] == "tv-2"
+    c1, c2 = _scan(home)
+    assert home.setup_pair(c1, "TV")["id"] == "tv"
+    assert home.setup_pair(c2, "TV")["id"] == "tv-2"
 
 
 def test_empty_name_falls_back_to_the_model(paired):
     home = _home([_sighting()])
-    home.setup_scan()
-    assert home.setup_pair("c1", "   ")["id"] == "qe65"
+    assert home.setup_pair(_scan(home)[0], "   ")["id"] == "qe65"
 
 
 def test_pair_refuses_unknown_and_unconfirmed(paired):
     home = _home([_sighting(confirmed=False, note="the MAC it reports differs", note_code="tv_mac_differs")])
-    home.setup_scan()
+    c1 = _scan(home)[0]
     with pytest.raises(DeviceError, match="last search"):
-        home.setup_pair("c9", "X")
+        home.setup_pair(_place(c1, 9), "X")  # this search, a place in its list that isn't there
     with pytest.raises(DeviceError, match="differs"):
-        home.setup_pair("c1", "X")
+        home.setup_pair(c1, "X")
     assert paired == [] and not config.config_file().exists()
 
 
@@ -173,9 +195,9 @@ def test_declined_on_the_tv_writes_nothing(monkeypatch):
 
     monkeypatch.setattr(SamsungTv, "pair", declined)
     home = _home([_sighting()])
-    home.setup_scan()
+    c1 = _scan(home)[0]
     with pytest.raises(DeviceError, match="not allowed"):
-        home.setup_pair("c1", "X")
+        home.setup_pair(c1, "X")
     assert not config.config_file().exists() and not home.tvs
 
 
@@ -188,14 +210,91 @@ def test_only_one_pairing_at_a_time(monkeypatch):
 
     monkeypatch.setattr(SamsungTv, "pair", slow_pair)
     home = _home([_sighting(), _sighting("192.168.1.51", TV_B)])
-    home.setup_scan()
-    t = threading.Thread(target=lambda: home.setup_pair("c1", "A"))
+    c1, c2 = _scan(home)
+    t = threading.Thread(target=lambda: home.setup_pair(c1, "A"))
     t.start()
     assert started.wait(5)
     with pytest.raises(DeviceError, match="right now"):
-        home.setup_pair("c2", "B")
+        home.setup_pair(c2, "B")
     release.set()
     t.join(5)
+
+
+# --- a candidate id belongs to one search (#53) ------------------------------------------------------------
+def _home_between_two_searches(first, second):
+    """A home where the network answers differently to the second search (a TV switched off between them)."""
+    home = _home(first)
+    left = [first, second]
+
+    def find(subnets):
+        if len(left) > 1:
+            left.pop(0)
+        return left[0]
+
+    home._find_tvs = find
+    return home
+
+
+def test_the_old_tabs_id_no_longer_names_the_same_tv(paired):
+    """Two tabs, two searches: the old tab's first id must not connect whatever is first now."""
+    home = _home_between_two_searches([_tv_a(), _tv_b()], [_tv_b()])  # A switched off, so B is first now
+    old = _scan(home)
+    _scan(home)
+    for cid in old:  # every id of the older search is dead, not only the one that moved
+        with pytest.raises(DeviceError) as e:
+            home.setup_pair(cid, "Гостиная")  # the old tab presses «Подключить», thinking it is still A
+        assert e.value.code == "search_stale"
+    assert paired == [] and not config.config_file().exists()  # nothing paired, devices.toml untouched
+    for lang in ("ru", "en"):
+        assert f"err.{e.value.code}" in i18n.strings(lang)  # the page and the command line can word it
+
+
+def test_the_id_of_the_last_search_connects_that_tv(paired):
+    """The other half of #53: a refused old id doesn't spoil the id this page has now."""
+    home = _home_between_two_searches([_tv_a(), _tv_b()], [_tv_a(), _tv_b()])
+    old = _scan(home)
+    fresh = _scan(home)
+    with pytest.raises(DeviceError) as e:
+        home.setup_pair(old[0], "Гостиная")  # the old tab is still sure its first candidate is A
+    assert e.value.code == "search_stale"
+    assert home.setup_pair(fresh[0], "Гостиная") == {"id": "gostinaya", "already": False}
+    assert paired == [("gostinaya", HOST_A)]  # the TV this search really found first
+    assert load_config().tvs["gostinaya"].mac == TV_A
+
+
+def test_two_searches_share_no_candidate_id(paired):
+    """Every id says which search it came from, so one id can never mean two TVs; a bare `c1` is dead."""
+    home = _home([_tv_a(), _tv_b()])
+    first, second = _scan(home), _scan(home)
+    assert not set(first) & set(second)
+    assert all("." in cid and HOST_A not in cid and HOST_B not in cid for cid in first + second)  # never an address
+    for dead in (first[0], "c1"):
+        with pytest.raises(DeviceError) as e:
+            home.setup_pair(dead, "X")
+        assert e.value.code == "search_stale"
+    assert paired == [] and not config.config_file().exists()
+
+
+def test_a_stale_id_does_not_hold_up_the_current_one(monkeypatch):
+    """Both tabs press «Подключить»: the older search's id is refused right away, the current one pairs."""
+    started, release = threading.Event(), threading.Event()
+
+    def slow_pair(self, timeout=45):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(SamsungTv, "pair", slow_pair)
+    home = _home([_tv_a(), _tv_b()])
+    old, fresh = _scan(home), _scan(home)
+    t = threading.Thread(target=lambda: home.setup_pair(fresh[0], "A"))
+    t.start()
+    assert started.wait(5)
+    with pytest.raises(DeviceError) as e:
+        home.setup_pair(old[0], "B")  # the other tab, with an id of the search before
+    assert e.value.code == "search_stale"  # not "another TV is being connected": this id was never one of ours
+    release.set()
+    t.join(5)
+    assert set(home.tvs) == {"a"}
 
 
 def test_samsung_pair_turns_library_errors_into_device_errors(monkeypatch):
@@ -226,23 +325,27 @@ def test_status_says_when_setup_is_needed():
 def test_api_scan_and_pair(paired):
     home = _home([_sighting()])
     tvs = dispatch(home, "POST", "/api/setup/scan", {})["tvs"]
-    assert tvs[0]["cid"] == "c1" and tvs[0]["confirmed"]
-    assert dispatch(home, "POST", "/api/setup/pair", {"cid": "c1", "name": "Кухня"})["id"] == "kuhnya"
+    assert tvs[0]["cid"].startswith("c1.") and tvs[0]["confirmed"]
+    assert dispatch(home, "POST", "/api/setup/pair", {"cid": tvs[0]["cid"], "name": "Кухня"})["id"] == "kuhnya"
+
+
+OTHER_SEARCH = "0" * 12  # a search token of somebody else's search (the app's is random)
 
 
 @pytest.mark.parametrize(
-    "body,status",
+    "body,status,code",
     [
-        ({}, 400),
-        ({"cid": "192.168.1.50"}, 400),
-        ({"cid": "c1", "name": "x" * 41}, 400),
-        ({"cid": "c1", "name": 5}, 400),
-        ({"cid": "c7", "name": "X"}, 409),
+        ({}, 400, "bad_cid"),
+        ({"cid": HOST_A}, 400, "bad_cid"),  # never an address from the page
+        ({"cid": "c1", "name": "X"}, 400, "bad_cid"),  # an id that doesn't say which search it came from
+        ({"cid": f"c1.{OTHER_SEARCH}", "name": "x" * 41}, 400, "bad_name"),
+        ({"cid": f"c1.{OTHER_SEARCH}", "name": 5}, 400, "bad_name"),
+        ({"cid": f"c7.{OTHER_SEARCH}", "name": "X"}, 409, "search_stale"),  # the id of an older search
     ],
 )
-def test_api_pair_validation(body, status):
+def test_api_pair_validation(body, status, code):
     home = _home([_sighting()])
     home.setup_scan()
     with pytest.raises(ApiError) as e:
         dispatch(home, "POST", "/api/setup/pair", body)
-    assert e.value.status == status
+    assert e.value.status == status and e.value.code == code

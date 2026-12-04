@@ -128,6 +128,7 @@
  "err.pin_required": "нужен PIN",
  "err.port_busy": "{address}:{port} занят другой программой — попробуйте другой порт, например --port {other}",
  "err.powershell_silent": "ярлык не создан: PowerShell ничего не ответил",
+ "err.search_stale": "этот список устарел: в другой вкладке искали заново — нажмите «Искать снова»",
  "err.shortcut": "ярлык не создан: {detail}",
  "err.text_length": "текст — от 1 до 256 символов",
  "err.text_required": "нужен текст",

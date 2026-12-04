@@ -640,6 +640,7 @@ function openSetup() {
 async function scanTvs() {
   const list = $("setupList"), msg = $("setupMsg"), btn = $("setupScan");
   btn.disabled = true;
+  btn.classList.remove("primary");  // a fresh list: no reason to point at this button any more
   msg.textContent = t("setup.searching");
   list.replaceChildren();
   try {
@@ -690,6 +691,8 @@ function candidateCard(tv) {
     } catch (e) {
       status.className = "note"; status.textContent = t("pair.failed", { error: e.message });
       go.disabled = false; input.disabled = false;
+      // an id of an older search (another tab searched again): only a new search helps here, so point at it
+      if (e.code === "search_stale") $("setupScan").classList.add("primary");
     }
   };
   row.append(input, go);
