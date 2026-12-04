@@ -5,6 +5,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- One id no longer names a TV and a soundbar at once (#57): `devices.toml` is checked when read, so a file
+  where both types claim the same id is now refused with a single message naming both sections
+  (`[tv.room] = [soundbar.room]`). Before, the file loaded and one of the two devices stayed unreachable
+  behind the other's id.
 - The ARP check works on macOS and on Linux without `net-tools` (#28): MACs with one-digit octets
   (`8c:79:f5:a:1b:2c`) are understood, Linux reads `/proc/net/arp` or `ip neigh` first, and when no source of the
   table works the log and the setup wizard say so. A TV that got a new address is found at once even while its

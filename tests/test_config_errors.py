@@ -3,7 +3,7 @@
 import pytest
 
 from tvpult import config
-from tvpult.config import Config, ConfigError, add_tv_to_config, parse_config
+from tvpult.config import Config, ConfigError, add_tv_to_config, parse_config, slugify
 from tvpult.devices import DeviceError, Home
 from tvpult.i18n import use_lang
 from tvpult.server import dispatch
@@ -89,6 +89,53 @@ def test_a_file_that_is_not_utf8(tmp_path):
     with pytest.raises(ConfigError) as e:
         config.load_config(p)
     assert e.value.code == "config_syntax"
+
+
+# --- #57: one id can't serve a TV and a soundbar at the same time -------------------------------------------------
+TV_ROOM = '[tv.room]\nhost = "192.0.2.50"\n'
+BAR_ROOM = '[soundbar.room]\nhost = "192.0.2.60"\nuuid = "6f1c2a3b-1d2e-4f50-8a6b-00000000ba01"\n'
+
+
+@pytest.mark.parametrize("text", [TV_ROOM + BAR_ROOM, BAR_ROOM + TV_ROOM])
+def test_the_same_id_for_a_tv_and_a_soundbar_names_both_sections(text):
+    e = _error(text)
+    assert e.code == "config_dup_id"
+    assert e.params["where"] == "[tv.room] = [soundbar.room]"  # both sections, whatever order the file has them in
+    assert str(e).startswith("[tv.room]") and "[soundbar.room]" in str(e)
+    assert "\n" not in str(e)  # one line
+
+
+def test_different_ids_across_the_types_still_load():
+    cfg = parse_config(TV_ROOM + BAR_ROOM.replace("[soundbar.room]", "[soundbar.bar]"))
+    assert set(cfg.tvs) == {"room"} and set(cfg.soundbars) == {"bar"}
+
+
+def test_the_duplicate_id_message_names_both_sections_in_both_languages():
+    e = _error(TV_ROOM + BAR_ROOM)
+    use_lang("ru")
+    assert e.localized() == (
+        "[tv.room] = [soundbar.room]: имя устройства занято другим устройством — придумайте разные имена"
+    )
+    use_lang("en")
+    assert e.localized() == (
+        "[tv.room] = [soundbar.room]: this device id is taken by another device — give them different names"
+    )
+
+
+def test_adding_a_tv_refuses_an_id_taken_by_a_soundbar(tmp_path):
+    path = tmp_path / "devices.toml"
+    path.write_text(BAR_ROOM, encoding="utf-8")
+    with pytest.raises(ConfigError) as e:
+        add_tv_to_config(config.TvConfig(id="room", name="Room", host="192.0.2.50"), path)
+    assert e.value.code == "config_dup_id"
+    assert path.read_text(encoding="utf-8") == BAR_ROOM  # the old file stays
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_generated_id_never_takes_an_id_of_the_other_type():
+    # the wizard passes taken={*self.tvs, *self.bars} (devices.py): a soundbar's id is taken too
+    assert slugify("Бар", taken={"bar"}) == "bar-2"  # the soundbar keeps its id, the new TV steps aside
+    assert slugify("Гостиная", taken={"bar"}) == "gostinaya"  # a free name passes untouched
 
 
 # --- the wizard writes in one step and never a wrong file ----------------------------------------------------

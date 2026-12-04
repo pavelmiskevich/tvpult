@@ -174,6 +174,18 @@ def test_pair_same_name_gets_unique_ids(paired):
     assert home.setup_pair(c2, "TV")["id"] == "tv-2"
 
 
+def test_pair_skips_an_id_taken_by_a_soundbar(paired):
+    bar = config.SoundbarConfig(id="bar", name="Bar", host="192.0.2.60", uuid="6f1c2a3b-1d2e-4f50-8a6b-00000000ba01")
+    home = Home(
+        Config(soundbars={"bar": bar}),
+        local_ip_fn=lambda: "192.0.2.20",
+        adapters_fn=list,
+        find_tvs_fn=lambda subnets: [_sighting()],
+    )
+    cid = home.setup_scan()[0]["cid"]  # the id of this search, taken from its result — never written out by hand
+    assert home.setup_pair(cid, "Бар")["id"] == "bar-2"  # the soundbar's id is taken: the wizard steps around it
+
+
 def test_empty_name_falls_back_to_the_model(paired):
     home = _home([_sighting()])
     assert home.setup_pair(_scan(home)[0], "   ")["id"] == "qe65"

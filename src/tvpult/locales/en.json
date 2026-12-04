@@ -98,6 +98,7 @@
  "err.config_bad_port": "{where} must be a port number (1-65535)",
  "err.config_bad_uuid": "{where}: \"{value}\" is not a Cast UUID",
  "err.config_broken": "devices.toml has a mistake: fix it first",
+ "err.config_dup_id": "{where}: this device id is taken by another device — give them different names",
  "err.config_missing": "{where}: {key} is missing",
  "err.config_not_bool": "{where} must be true or false",
  "err.config_not_changed": "devices.toml not changed: {detail}",

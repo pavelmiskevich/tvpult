@@ -98,6 +98,7 @@
  "err.config_bad_port": "{where} должен быть номером порта (1–65535)",
  "err.config_bad_uuid": "{where}: «{value}» — не UUID устройства Cast",
  "err.config_broken": "в devices.toml ошибка — сначала исправьте его",
+ "err.config_dup_id": "{where}: имя устройства занято другим устройством — придумайте разные имена",
  "err.config_missing": "{where}: нет ключа {key}",
  "err.config_not_bool": "{where} должен быть true или false",
  "err.config_not_changed": "devices.toml не изменён: {detail}",
