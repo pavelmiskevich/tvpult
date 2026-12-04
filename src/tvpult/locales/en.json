@@ -2,6 +2,7 @@
  "cli.aliases": "Aliases:",
  "cli.app_open": "The remote is open; close its window and everything stops:",
  "cli.app_running_no_lan": "The remote is already running, without phone access. Close its window and start it again to let phones in.",
+ "cli.bad_port": "--port must be between 1 and 65535, got {port}",
  "cli.cmd.app": "the remote in its own window; close it and everything stops (for the shortcut)",
  "cli.cmd.apps": "which known apps the TV has",
  "cli.cmd.catalog": "the app catalog: names, regions, ids (and the model years they were seen on)",
