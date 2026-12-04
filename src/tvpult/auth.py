@@ -5,8 +5,10 @@ there every API call needs a session: a phone enters a 6-digit PIN once (shown o
 and gets a random session token in an HttpOnly cookie. Only SHA-256 hashes of tokens are stored on disk,
 so the sessions file alone can't be used to sign in. Sessions can be revoked from the computer. Two
 instances may share one data dir: the file is the truth about sessions, so the list is re-read from it
-before every use — a revocation in one instance reaches the other, and a write there can't resurrect
-what this one revoked.
+before it is read or changed — a revocation in one instance reaches the other, and a write there can't
+resurrect what this one revoked. A file that cannot be read right now (a scanner, a folder sync) is
+left exactly as it is: the instance works from its last good list and writes nothing until a read
+works again.
 
 Brute force: 5 wrong PINs from one address lock that address for 10 minutes. A device on the Wi-Fi isn't
 limited to one address, so there is an overall limit too: 20 wrong PINs from all addresses together within an
@@ -21,7 +23,9 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -38,6 +42,8 @@ PER_ADDRESS_FAILS = 5
 LOCK_SECONDS = 600
 TOTAL_FAILS = 20  # wrong PINs from all addresses together …
 TOTAL_WINDOW = 3600  # … within this time pause sign-in until a new PIN is made on the computer
+SAVE_TRIES = 5  # attempts to move a freshly written file over the store …
+SAVE_WAIT = 0.02  # … with this tiny pause: on Windows a reader of the store blocks the move (WinError 5)
 
 
 def new_pin() -> str:
@@ -109,18 +115,29 @@ class LanAuth:
         self._fails: dict[str, list[float]] = {}  # address -> times of wrong PINs (last LOCK_SECONDS)
         self._all_fails: list[float] = []  # times of wrong PINs from every address (last TOTAL_WINDOW)
         self.paused = False  # too many wrong PINs: nobody signs in until renew_pin()
-        self._sessions: list[Session] = self._load()
+        loaded = self._load()
+        self._write_blocked = loaded is None  # the store is there but unreadable: stay read-only
+        self._sessions: list[Session] = [] if loaded is None else loaded
 
     # --- persistence --------------------------------------------------------------
-    def _load(self) -> list[Session]:
+    def _load(self) -> list[Session] | None:
+        """The sessions on disk, or None when the file could not be read or parsed right now. The
+        difference matters: "no file yet" really means no sessions, while "unreadable" (an antivirus
+        or folder-sync moment) must never be taken for empty — an instance that confused the two
+        would empty the store for every phone on its next save."""
         try:
             raw = json.loads(self.store.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []  # the store was not created yet: legitimately no sessions
+        except (OSError, ValueError):
+            return None  # an existing file we could not read or parse at this moment
+        try:
             sessions = [
                 Session(str(s["id"]), str(s["token_hash"]), float(s["created"]), str(s.get("label", "")))
                 for s in raw.get("sessions", [])
             ]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return []
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []  # parseable, but not our document shape: like a fresh store, nothing of ours there
         cutoff = self._clock() - SESSION_DAYS * 86400
         return [s for s in sessions if s.created >= cutoff and len(s.token_hash) == 64]
 
@@ -130,13 +147,43 @@ class LanAuth:
         only ever serializes this process) before every read or write of the list, so _save() unions
         with the disk instead of overwriting it with a stale copy (#65). Rate-limit state stays
         per-instance on purpose: it guards one port, not the shared file."""
-        self._sessions = self._load()
+        loaded = self._load()
+        if loaded is None:
+            # a concurrent replace by another instance leaves the store a moment too young to open;
+            # two tiny retries make that hair's breadth window almost impossible, while a really
+            # broken or held file still ends up blocking writes below
+            for _ in range(2):
+                time.sleep(SAVE_WAIT)
+                loaded = self._load()
+                if loaded is not None:
+                    break
+        if loaded is None:
+            self._write_blocked = True  # keep the last good list; _save() refuses until a read works
+        else:
+            self._sessions = loaded
+            self._write_blocked = False
 
     def _save(self) -> None:
+        if self._write_blocked:
+            raise OSError(f"{self.store} could not be read just now — refusing to write over it")
         self.store.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.store.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"sessions": [s.__dict__ for s in self._sessions]}, indent=2), encoding="utf-8")
-        tmp.replace(self.store)
+        data = json.dumps({"sessions": [s.__dict__ for s in self._sessions]}, indent=2)
+        # a unique temp name per write: the old shared "sessions.tmp" was contended by the two
+        # instances (WinError 32) or moved away by the other one's replace, putting its content on
+        # our store
+        fd, tmp = tempfile.mkstemp(dir=self.store.parent, prefix=self.store.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(data)
+            for _ in range(SAVE_TRIES - 1):
+                try:
+                    os.replace(tmp, self.store)
+                    return
+                except (PermissionError, FileNotFoundError):  # on Windows a reader holds the store open
+                    time.sleep(SAVE_WAIT)
+            os.replace(tmp, self.store)  # last try: a broken request beats a silently lost write
+        finally:
+            Path(tmp).unlink(missing_ok=True)  # every path ends here; after a move the name is gone
 
     # --- sign-in ----------------------------------------------------------------------
     def _forget_old(self, now: float) -> None:
@@ -172,8 +219,13 @@ class LanAuth:
             self._fails.pop(address, None)
             self._all_fails.clear()  # the right PIN: earlier typos don't count towards the pause any more
             token = secrets.token_hex(32)
-            self._sessions.append(Session(secrets.token_hex(4), _hash(token), now, label[:60]))
-            self._save()
+            session = Session(secrets.token_hex(4), _hash(token), now, label[:60])
+            self._sessions.append(session)
+            try:
+                self._save()
+            except OSError:
+                self._sessions.remove(session)  # never advertise a token that did not reach the file
+                raise
             log.info("a phone signed in (%s)", label[:60] or address)
             return token
 
@@ -202,11 +254,15 @@ class LanAuth:
     def revoke(self, session_id: str) -> bool:
         with self._lock:
             self._reload()
-            before = len(self._sessions)
+            was = list(self._sessions)
             self._sessions = [s for s in self._sessions if s.id != session_id]
-            if len(self._sessions) == before:
+            if len(self._sessions) == len(was):
                 return False
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                self._sessions = was  # the store kept the session, so our list must keep it too
+                raise
             return True
 
     def renew_pin(self) -> str:

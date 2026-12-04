@@ -1,6 +1,7 @@
 """#7: phones on the home network sign in with a PIN; the PIN and sessions stay on the computer."""
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -227,6 +228,106 @@ def test_share_stays_per_instance(store, clock):
     assert e.value.status == 429
     assert b.valid(b.sign_in("192.0.2.20", "123456"))  # b never saw a's failures
     assert not b.paused and a.paused is False and a.wrong_pins() == PER_ADDRESS_FAILS
+
+
+# --- a store briefly unreadable, and the write itself (#65 review) ---------------------------------
+# An antivirus/indexer/folder-sync can hold or half-deliver sessions.json for a moment. "Unreadable"
+# must never be mistaken for "no sessions": the instance keeps its last good list and writes nothing
+# until a read works, and every write goes to its own temp file with retries (a shared one collided
+# between the two instances on Windows).
+
+
+def test_a_store_we_cannot_read_is_never_written_over(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    token = a.sign_in("192.0.2.10", "123456", "Phone")
+    broken = b'{"sessions": ['  # a scanner's torn look: from here the file is off-limits for a
+    store.write_bytes(broken)
+    assert a.valid(token)  # a keeps working from its last good list
+    with pytest.raises(OSError):  # sign-in is refused rather than handing out a token the disk never sees
+        a.sign_in("192.0.2.11", "123456", "Phone 2")
+    with pytest.raises(OSError):
+        a.revoke(a.sessions()[0]["id"])  # a revoke that cannot reach the disk is not a revoke
+    assert store.read_bytes() == broken  # byte-for-byte: a wrote nothing over the unreadable file
+    assert a.valid(token) and len(a.sessions()) == 1  # no phantom session lingered in the list
+
+
+def test_writes_resume_when_the_store_can_be_read_again(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    tx = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    good = store.read_bytes()
+    store.write_bytes(b"{oops")
+    with pytest.raises(OSError):
+        a.sign_in("192.0.2.11", "123456", "Phone 2")  # blocked while unreadable …
+    store.write_bytes(good)  # … and the scanner moves on
+    tz = a.sign_in("192.0.2.12", "123456", "Phone 3")  # writes resume and still union with the disk
+    ids = {s["id"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]}
+    assert len(ids) == 2 and ids == {s["id"] for s in a.sessions()}
+    assert a.valid(tx) and a.valid(tz)
+
+
+def test_a_save_retries_while_a_reader_holds_the_store(store, clock, monkeypatch):
+    # on Windows os.replace onto a file another process is reading gives PermissionError (WinError 5)
+    a = LanAuth(store, clock=clock, pin="123456")
+    a.sign_in("192.0.2.10", "123456", "Phone 1")
+    real_replace = os.replace
+    tries = []
+
+    def flaky_replace(src, dst, **kw):
+        tries.append(src)
+        if len(tries) == 1:
+            raise PermissionError(13, "a reader holds the store open")
+        return real_replace(src, dst, **kw)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    token = a.sign_in("192.0.2.11", "123456", "Phone 2")  # the tiny retry eats the one failure
+    assert len(tries) >= 2 and a.valid(token)
+    assert {s["label"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]} == {"Phone 1", "Phone 2"}
+
+
+def test_a_save_that_never_gets_through_leaves_the_store_alone(store, clock, monkeypatch):
+    a = LanAuth(store, clock=clock, pin="123456")
+    a.sign_in("192.0.2.10", "123456", "Phone")
+    good = store.read_bytes()
+    tries = []
+
+    def always_held(src, dst, **kw):
+        tries.append(src)
+        raise PermissionError(13, "the reader never lets go")
+
+    monkeypatch.setattr(os, "replace", always_held)
+    with pytest.raises(PermissionError):  # the request breaks instead of losing sessions silently
+        a.sign_in("192.0.2.11", "123456", "Phone 2")
+    assert len(tries) >= 2  # it really retried
+    assert store.read_bytes() == good  # the old file is intact
+    assert not list(store.parent.glob("*.tmp"))  # and our own temp file was cleaned up
+    assert len(a.sessions()) == 1  # the failed sign-in left nothing behind in the list
+
+
+def test_two_instances_never_share_a_temp_file(store, clock):
+    # the old shared "sessions.tmp" was overwritten or moved away by the other instance
+    # (WinError 32 / FileNotFoundError / swapped contents); per-write temp names remove that. Which
+    # list survives simultaneous writes is the accepted same-millisecond race — here we require
+    # that no write errors and no temp files stay in the dir
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    errors = []
+
+    def sign(instance, host):
+        try:
+            instance.sign_in(host, "123456", f"Phone {host}")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=sign, args=(instance, f"192.0.2.{20 + i}")) for i, instance in enumerate((a, b) * 4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert not list(store.parent.glob("*.tmp"))
+    assert len(json.loads(store.read_text(encoding="utf-8"))["sessions"]) >= 1
 
 
 def test_cookie_helpers():
