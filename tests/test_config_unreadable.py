@@ -1,0 +1,116 @@
+"""#63: a devices.toml that can't be read (a folder, a denied file) becomes a ConfigError the window shows.
+
+The handler in cli.py already prints a ConfigError and returns 1 (or keeps the shortcut's page up);
+what load_config must do is not let an OSError escape. A missing file still means the setup wizard.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from tvpult import config
+from tvpult.config import ConfigError, load_config
+from tvpult.i18n import strings, use_lang
+from tvpult.server import dispatch
+
+NEW_CODES = ("config_not_file", "config_unreadable")
+
+
+# --- load_config ------------------------------------------------------------------------------------------
+def test_a_folder_instead_of_a_file_names_itself(tmp_path):
+    # `--config %TEMP%` is the likeliest slip; on Windows reading a folder says "permission denied"
+    with pytest.raises(ConfigError) as e:
+        load_config(tmp_path)
+    assert e.value.code == "config_not_file"
+    assert e.value.params["where"] == str(tmp_path)
+
+
+def test_a_denied_read_keeps_the_os_reason(tmp_path, monkeypatch):
+    # chmod 0o000 proves nothing on Windows or under root: fake what the OS would raise
+    p = tmp_path / "devices.toml"
+    p.write_text('[tv.a]\nname = "A"\n', encoding="utf-8")  # would be config_missing if it were read
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert e.value.code == "config_unreadable"
+    assert e.value.params["where"] == str(p)
+    assert e.value.params["detail"] == "denied"
+
+
+def test_a_missing_file_still_means_the_wizard(capsys):
+    from tvpult.cli import main
+    from tvpult.devices import Home
+
+    assert not config.config_file().exists()
+    cfg = load_config()  # first run, not an error
+    assert cfg.empty
+    assert Home(cfg, local_ip_fn=lambda: None, adapters_fn=list).setup_needed
+    use_lang("en")
+    assert main(["status"]) == 1
+    assert "setup wizard" in capsys.readouterr().err
+
+
+# --- the two new codes speak both languages -----------------------------------------------------------------
+def test_both_new_codes_exist_in_both_dictionaries():
+    for lang in ("en", "ru"):
+        for code in NEW_CODES:
+            assert f"err.{code}" in strings(lang)
+
+
+def test_both_new_codes_are_translated():
+    e1 = ConfigError(code="config_not_file", where="C:\\temp\\devices.toml")
+    e2 = ConfigError(code="config_unreadable", where="C:\\temp\\devices.toml", detail="denied")
+    for e in (e1, e2):
+        use_lang("ru")
+        ru = e.localized()
+        use_lang("en")
+        en = e.localized()
+        assert ru.strip() and en.strip()
+        assert ru != en
+        assert "C:\\temp\\devices.toml" in ru and "C:\\temp\\devices.toml" in en
+    assert "denied" in e2.localized()  # the OS reason survives in the translated line
+
+
+# --- the command line and the shortcut page ------------------------------------------------------------------
+def test_cli_status_with_a_folder_exits_one_with_a_message(tmp_path, capsys):
+    from tvpult.cli import main
+
+    use_lang("en")
+    assert main(["--config", str(tmp_path), "status"]) == 1
+    err = capsys.readouterr().err
+    assert str(tmp_path) in err and "is a folder" in err and "Traceback" not in err
+
+
+def test_cli_key_with_a_folder_exits_one(tmp_path, capsys):
+    from tvpult.cli import main
+
+    assert main(["--config", str(tmp_path), "key", "a", "ok"]) == 1
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_app_mode_with_a_folder_starts_anyway_and_the_page_shows_the_reason(monkeypatch, tmp_path):
+    from tvpult import cli, server
+
+    started = {}
+    monkeypatch.setattr(cli, "_our_server_running", lambda port: False)
+    monkeypatch.setattr(server, "serve", lambda home, *a, **k: started.setdefault("home", home))
+    try:
+        assert cli.main(["--no-browser", "--config", str(tmp_path), "app", "--port", "8798"]) == 0
+    finally:  # app mode logs to a file in the (temporary) data folder: let go of it
+        import logging
+
+        for h in [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]:
+            logging.getLogger().removeHandler(h)
+            h.close()
+    home = started["home"]
+    assert home.config_error is not None and home.config_error.code == "config_not_file"
+    assert not home.setup_needed  # no wizard over an unreadable file
+    status = dispatch(home, "GET", "/api/status", {})
+    assert status["config_error"]["code"] == "config_not_file"
+    assert status["config_error"]["file"] == str(tmp_path)
+    page = (config.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    assert "s.config_error" in page  # the page is built to show exactly this
