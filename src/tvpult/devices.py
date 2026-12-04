@@ -586,7 +586,13 @@ class CastSoundbar:
                 tries=1,
                 timeout=8,
             )
-            cc.wait(timeout=8)
+            try:
+                cc.wait(timeout=8)
+            except Exception:
+                # the library's worker thread is already running: without this the client leaks past the retry
+                with contextlib.suppress(Exception):
+                    cc.disconnect(timeout=2)
+                raise
             self._cc = cc
         return self._cc
 
