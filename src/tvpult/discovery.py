@@ -209,17 +209,24 @@ def identify_tv(host: str, http: requests.Session | None = None) -> dict[str, An
     """What the Samsung TV at host says about itself (mac, model, name, year, wired), or None."""
     try:
         r = (http or _http()).get(f"http://{host}:{TV_PORT}/api/v2/", timeout=2)
-        dev = r.json().get("device", {}) if r.ok else {}
+        answer = r.json() if r.ok else {}
     except (requests.RequestException, ValueError, AttributeError):
         return None
-    mac = normalize_mac(dev.get("wifiMac"))
+    # #58: a service answering valid JSON of another shape must skip this host, not raise out of the
+    # search — so check the container and the fields we read, and pass only strings to the normalisers.
+    dev = answer.get("device") if isinstance(answer, dict) else None
+    if not isinstance(dev, dict):
+        return None
+    wifi_mac = dev.get("wifiMac")
+    mac = normalize_mac(wifi_mac if isinstance(wifi_mac, str) else None)
     if not mac:
         return None
+    model = dev.get("model")
     return {
         "mac": mac,
         "model": str(dev.get("modelName", "")),
         "name": str(dev.get("name", "")),
-        "year": model_year(dev.get("model")),
+        "year": model_year(model if isinstance(model, str) else None),
         "wired": dev.get("networkType") == "wired",
     }
 
@@ -291,9 +298,11 @@ def identify_cast(host: str, http: requests.Session | None = None) -> str | None
             f"http://{host}:{CAST_HTTP_PORT}/setup/eureka_info?params=name,device_info", timeout=2
         )
         data = r.json() if r.ok else {}
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError, AttributeError):
         return None
-    return normalize_uuid(data.get("ssdp_udn")) or None
+    # #58: an array or a "null" body is a service that isn't a Cast device — skip the host, don't raise
+    udn = data.get("ssdp_udn") if isinstance(data, dict) else None
+    return normalize_uuid(udn if isinstance(udn, str) else None) or None
 
 
 class ArpTable(dict[str, str]):

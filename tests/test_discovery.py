@@ -45,6 +45,118 @@ def test_normalize_uuid():
     assert discovery.normalize_uuid("6F1C2A3B-1D2E-4F50-8A6B-00000000BA01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
 
 
+# --- what one device answers on the search port --------------------------------------
+class _Answer:
+    """One HTTP answer with a canned JSON body."""
+
+    ok = True
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def json(self):
+        return self.payload
+
+
+class _WebService:
+    """A fake http session answering every GET with the canned JSON of that host —
+    #58: not every service on a search port is a TV or a Cast device."""
+
+    def __init__(self, by_host):
+        self.by_host = by_host
+
+    def get(self, url, timeout=None):
+        host = url.split("//", 1)[1].split(":", 1)[0]
+        return _Answer(self.by_host[host])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"device": None},  # "device": null
+        {"device": "not a device"},
+        {"device": 7},
+        {"device": []},
+        [{"device": {"wifiMac": TV_A_MAC}}],  # JSON array instead of an object
+        None,  # body "null"
+        {"device": {"wifiMac": {"a": 1}}},  # a field that isn't a string
+        {"device": {"wifiMac": [TV_A_MAC], "model": {"y": 1}}},
+    ],
+)
+def test_identify_tv_skips_unexpected_answer(answer):
+    # #58: a correct JSON answer of another shape must skip the host, not raise out of the search
+    assert discovery.identify_tv("192.0.2.1", http=_WebService({"192.0.2.1": answer})) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],  # JSON array instead of an object
+        [{"ssdp_udn": BAR_UUID}],
+        None,  # body "null"
+        {"ssdp_udn": {"a": 1}},  # a field that isn't a string
+        {"ssdp_udn": 7},
+        {"ssdp_udn": ["x"]},
+    ],
+)
+def test_identify_cast_skips_unexpected_answer(answer):
+    assert discovery.identify_cast("192.0.2.2", http=_WebService({"192.0.2.2": answer})) is None
+
+
+def test_identify_tv_reads_a_wellformed_answer():
+    http = _WebService(
+        {
+            "192.0.2.1": {
+                "device": {
+                    "wifiMac": TV_A_MAC,
+                    "modelName": "QE55Q70A",
+                    "name": "Living TV",
+                    "model": "22_PONTUSM_QTV",
+                    "networkType": "wired",
+                }
+            }
+        }
+    )
+    assert discovery.identify_tv("192.0.2.1", http=http) == {
+        "mac": normalize_mac(TV_A_MAC),
+        "model": "QE55Q70A",
+        "name": "Living TV",
+        "year": 2022,
+        "wired": True,
+    }
+
+
+def test_identify_cast_reads_a_wellformed_answer():
+    http = _WebService({"192.0.2.2": {"ssdp_udn": BAR_UUID, "name": "Bar"}})
+    assert discovery.identify_cast("192.0.2.2", http=http) == discovery.normalize_uuid(BAR_UUID)
+
+
+def test_find_tvs_skips_a_host_with_unexpected_answer_and_keeps_searching():
+    # criterion of #58: the broken answer of the first node is skipped, the healthy TV is still found
+    http = _WebService({"192.0.2.1": {"device": None}, "192.0.2.2": {"device": {"wifiMac": TV_A_MAC}}})
+    found = find_tvs(
+        [N("192.0.2.0/24")],
+        scan_fn=lambda s, p: [("192.0.2.1", 8001), ("192.0.2.2", 8001)],
+        identify_tv_fn=lambda h: discovery.identify_tv(h, http=http),
+        arp_fn=lambda: {"192.0.2.2": normalize_mac(TV_A_MAC)},
+    )
+    assert [t.host for t in found] == ["192.0.2.2"]
+    assert found[0].mac == normalize_mac(TV_A_MAC) and found[0].confirmed
+
+
+def test_locate_skips_a_cast_host_with_unexpected_answer_and_keeps_searching():
+    http = _WebService({"192.0.2.5": [], "192.0.2.6": {"ssdp_udn": BAR_UUID}})
+    found = locate(
+        WANTED,
+        [N("192.0.2.0/24")],
+        scan_fn=lambda s, p: [("192.0.2.5", 8009), ("192.0.2.6", 8009)],
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.identify_cast(h, http=http),
+        arp_fn=lambda: {"192.0.2.6": normalize_mac(BAR_MAC)},
+    )
+    assert found == {"bar": Found("192.0.2.6", "uuid")}
+
+
 # --- where to look ------------------------------------------------------------------
 def test_candidate_subnets_local_first_then_known_hosts():
     nets = candidate_subnets(["192.168.1.20"], ["192.168.1.50", "192.168.2.40"])
