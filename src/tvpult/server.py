@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from .auth import LanAuth, SignInError, cookie_token, device_label, set_cookie
 from .catalog import UnknownKey, app_names
 from .config import APP_ALIAS, MAX_QUICK_APPS, SECTIONS, clean_name, config_file
-from .devices import DeviceError, Home
+from .devices import CANDIDATE_ID, DeviceError, Home
 from .errors import TvpultError
 from .i18n import page_strings, t
 
@@ -80,7 +80,7 @@ def dispatch(home: Home, method: str, path: str, body: dict[str, Any]) -> Any:
         return {"tvs": home.setup_scan()}
     if path == "/api/setup/pair":
         cid, name = body.get("cid"), body.get("name", "")
-        if not isinstance(cid, str) or not re.fullmatch(r"c\d{1,4}", cid):
+        if not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid):
             raise ApiError(HTTPStatus.BAD_REQUEST, "bad_cid")
         if not isinstance(name, str) or len(name) > 40:
             raise ApiError(HTTPStatus.BAD_REQUEST, "bad_name")
