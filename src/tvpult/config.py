@@ -124,10 +124,17 @@ def load_config(path: Path | None = None) -> Config:
     path = Path(path) if path else config_file()
     if not path.exists():
         return Config()
+    if path.is_dir():
+        # `--config %TEMP%` is the likeliest slip; on Windows a folder reads as "permission denied",
+        # so tell it apart from a locked file while we still can.
+        raise ConfigError(code="config_not_file", where=str(path)) from None
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:
         raise ConfigError(code="config_syntax", detail="not UTF-8 text") from e
+    except OSError as e:
+        # denied, locked, vanished: the OS words are the only ones that say why; the rest is localized
+        raise ConfigError(code="config_unreadable", where=str(path), detail=e.strerror or type(e).__name__) from e
     return parse_config(text)
 
 
