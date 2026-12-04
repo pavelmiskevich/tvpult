@@ -3,7 +3,9 @@
 Each device has a current address (`host`) that starts from devices.toml, is overridden by the
 address book (addresses.json in the data folder) and is changed by discovery when the device moves. Before a
 device is used, its identity is checked (TV: Wi-Fi MAC; soundbar: Cast UUID), so commands never go
-to whatever else happens to answer at an old address.
+to whatever else happens to answer at an old address. When the config has nothing to confirm against
+(TV without a MAC, soundbar that named no UUID and without a backup MAC), the device stays closed and
+the remote says which confirmation is missing.
 """
 
 from __future__ import annotations
@@ -65,18 +67,26 @@ class _Identity:
         self.host: str | None = None
         self.at = 0.0
         self.wrong_host: str | None = None
+        self.reason: str | None = None  # why a check could not confirm the device (an err.* code)
 
     def fresh(self, host: str) -> bool:
         return self.host == host and time.time() - self.at < IDENTITY_CACHE_SECONDS
 
     def ok(self, host: str) -> None:
-        self.host, self.at, self.wrong_host = host, time.time(), None
+        self.host, self.at, self.wrong_host, self.reason = host, time.time(), None, None
 
     def wrong(self, host: str) -> None:
-        self.host, self.at, self.wrong_host = None, 0.0, host
+        self.host, self.at, self.wrong_host, self.reason = None, 0.0, host, None
+
+    def unverified(self, reason: str) -> None:
+        """Couldn't check anything (the config has no identifier, the device didn't answer).
+
+        Not our device and not accused of being another one: simply not confirmed, so no commands.
+        """
+        self.host, self.at, self.wrong_host, self.reason = None, 0.0, None, reason
 
     def reset(self) -> None:
-        self.host, self.at, self.wrong_host = None, 0.0, None
+        self.host, self.at, self.wrong_host, self.reason = None, 0.0, None, None
 
 
 class SamsungTv:
@@ -130,6 +140,11 @@ class SamsungTv:
         """True when the last check found a different device at our address."""
         return self._identity.wrong_host == self.host
 
+    @property
+    def identity_reason(self) -> str | None:
+        """Why the last check could not confirm the device (an err.* code); None when it confirmed."""
+        return self._identity.reason
+
     # --- REST (no pairing needed) ---------------------------------------------
     def _rest(self, path: str, timeout: float = 3.0) -> dict[str, Any] | None:
         r = self._http.get(f"http://{self.host}:8001/api/v2/{path}", timeout=timeout)
@@ -145,9 +160,12 @@ class SamsungTv:
     def _check_identity(self, dev: dict[str, Any]) -> bool:
         self.year = discovery.model_year(dev.get("model")) or self.year
         want = discovery.normalize_mac(self.cfg.mac)
-        if not want:  # no MAC configured: nothing to check against
-            self._identity.ok(self.host)
-            return True
+        if not want:
+            # Nothing to check the device's own claim against (#55): the address may have moved to
+            # anything, so an open port alone proves nothing — no commands until a MAC is configured.
+            log.warning("%s: no MAC configured — identity can't be checked, commands are refused", self.cfg.id)
+            self._identity.unverified("tv_mac_missing")
+            return False
         claimed = discovery.normalize_mac(dev.get("wifiMac"))
         if claimed != want:
             log.warning("%s: %s is a different device (MAC %s)", self.cfg.id, self.host, dev.get("wifiMac"))
@@ -281,7 +299,10 @@ class SamsungTv:
         try:
             dev = self.info()
             if not self._check_identity(dev):
-                out["wrong_device"] = True
+                if self._identity.reason:  # not another device: there was nothing to confirm
+                    out["identity"] = self._identity.reason
+                else:
+                    out["wrong_device"] = True
                 return out
             out["online"] = True
             out["model"] = dev.get("modelName")
@@ -364,6 +385,8 @@ class SamsungTv:
         if not self.online():
             if self.wrong_device:
                 raise DeviceError(code="wrong_device", name=self.cfg.name, host=self.host)
+            if self._identity.reason:  # #55: no proof of identity — say which confirmation is missing
+                raise DeviceError(code=self._identity.reason, name=self.cfg.name)
             raise DeviceError(code="offline", name=self.cfg.name)
 
     def pair(self, timeout: float = 45) -> None:
@@ -515,6 +538,11 @@ class CastSoundbar:
     def wrong_device(self) -> bool:
         return self._identity.wrong_host == self.host
 
+    @property
+    def identity_reason(self) -> str | None:
+        """Why the last check could not confirm the device (an err.* code); None when it confirmed."""
+        return self._identity.reason
+
     def online(self) -> bool:
         """Reachable *and* it is our soundbar (Cast UUID matches)."""
         if not _port_open(self.host, self.cfg.port):
@@ -531,8 +559,14 @@ class CastSoundbar:
                 log.warning("%s: %s is not our soundbar (ARP disagrees)", self.cfg.id, self.host)
                 self._identity.wrong(self.host)
                 return False
-        elif found is None:  # no MAC to check and the info endpoint is silent: can't tell
-            return True
+        elif found is None:
+            # No MAC to fall back to and the identity endpoint is silent (#55): an open port alone can't
+            # tell us this is our bar — a temporary outage means "not confirmed", not "allowed".
+            log.warning(
+                "%s: %s named no Cast UUID and no MAC is configured — commands are refused", self.cfg.id, self.host
+            )
+            self._identity.unverified("cast_unconfirmed")
+            return False
         self._identity.ok(self.host)
         return True
 
@@ -574,6 +608,8 @@ class CastSoundbar:
         if self.wrong_device:
             out["wrong_device"] = True
         if not out["online"]:
+            if self._identity.reason:  # not another device: there was nothing to confirm
+                out["identity"] = self._identity.reason
             return out
         try:
             st = self._with_cast(lambda cc: cc.status)
@@ -586,6 +622,10 @@ class CastSoundbar:
 
     def _require_online(self) -> None:
         if not self.online():
+            if self.wrong_device:
+                raise DeviceError(code="wrong_device", name=self.cfg.name, host=self.host)
+            if self._identity.reason:  # #55: no proof of identity — say which confirmation is missing
+                raise DeviceError(code=self._identity.reason, name=self.cfg.name)
             raise DeviceError(code="offline", name=self.cfg.name)
 
     def set_volume(self, level: int) -> int:

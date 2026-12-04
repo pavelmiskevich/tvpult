@@ -116,7 +116,9 @@ def _tailscale_self() -> tuple[str | None, str | None]:
 def _print_status(devs: list[dict]) -> None:
     for d in devs:
         if d["kind"] == "tv":
-            if d.get("wrong_device"):
+            if d.get("identity"):  # #55: the remote says which confirmation is missing
+                state = t(f"err.{d['identity']}", name=d["name"])
+            elif d.get("wrong_device"):
                 state = t("cli.st.wrong_device")
             elif not d["online"]:
                 state = t("cli.st.off")
@@ -132,7 +134,8 @@ def _print_status(devs: list[dict]) -> None:
             print(f"{d['id']:<6} {d['name']:<14} {d['host']:<15} {state}{pair}")
         else:
             if not d["online"]:
-                print(f"{d['id']:<6} {d['name']:<14} {d['host']:<15} {t('cli.st.unreachable')}")
+                reason = t(f"err.{d['identity']}", name=d["name"]) if d.get("identity") else t("cli.st.unreachable")
+                print(f"{d['id']:<6} {d['name']:<14} {d['host']:<15} {reason}")
             else:
                 mute = ", " + t("cli.st.muted") if d.get("muted") else ""
                 app = ", " + t("cli.st.playing", app=d["app"]) if d.get("app") else ""
@@ -145,6 +148,9 @@ def _ready(home: Home, dev):
     if not home.ensure(dev):
         if getattr(dev, "wrong_device", False):
             raise DeviceError(code="wrong_device", name=dev.cfg.name, host=dev.host)
+        reason = getattr(dev, "identity_reason", None)  # #55: unconfirmed — name the missing proof
+        if reason:
+            raise DeviceError(code=reason, name=dev.cfg.name)
         raise DeviceError(code="offline", name=dev.cfg.name)
     return dev
 
