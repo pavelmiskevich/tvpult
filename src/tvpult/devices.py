@@ -432,8 +432,15 @@ class SamsungTv:
             raise DeviceError(code="text_length")
         self._require_online()
 
+        typed: list[str] = []
+
         def go(tv):
-            tv.send_text(text)
+            # #56: typing and the confirming end_text() are separate steps. Once the text is through, a
+            # reconnect resumes at the confirm only — retyping doubled the string in the field (like the
+            # carried-over key list in send_keys). An error while typing leaves the flag unset: full retry.
+            if not typed:
+                tv.send_text(text)
+                typed.append(text)
             if submit:
                 tv.end_text()
             return len(text)
