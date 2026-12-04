@@ -577,7 +577,9 @@ def serve(
         thread.start()
     for addr in binds:
         print(f"  http://{addr}:{port}/")
-    if lan:
+    if lan and not getattr(sys.stdout, "tvpult_log", False):
+        # #54: windowless start (the shortcut via pythonw) prints into tvpult.log — the PIN stays off the
+        # journal; on this computer the page shows it, and an interactive console still gets this line.
         print(t("cli.lan_line", url=lan_url, pin=auth.pin))
     # Devices may have moved since last time: look for any that don't answer where we left them.
     threading.Thread(target=lambda: home.status(rediscover="wait"), daemon=True).start()

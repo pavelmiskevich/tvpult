@@ -95,6 +95,7 @@ def _windowless_output() -> None:
     paths.data_dir().mkdir(parents=True, exist_ok=True)
     _trim_log()
     stream = open(log_file(), "a", encoding="utf-8", buffering=1)  # noqa: SIM115 — stays open for the process
+    stream.tvpult_log = True  # #54: this is the journal on disk — what is printed here must never carry the PIN
     sys.stdout = sys.stdout or stream
     sys.stderr = sys.stderr or stream
 
