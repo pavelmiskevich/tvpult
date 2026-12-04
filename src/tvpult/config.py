@@ -231,6 +231,10 @@ def parse_config(text: str) -> Config:
         raise ConfigError(code="config_syntax", detail=e) from e
     tvs = {tv_id: _tv(tv_id, section, v) for tv_id, section, v in _devices(raw, "tv")}
     bars = {bar_id: _soundbar(bar_id, section, v) for bar_id, section, v in _devices(raw, "soundbar")}
+    # a TV and a soundbar can't share one id: the page, the search and the address book look devices up by id alone
+    dup = sorted(set(tvs) & set(bars))
+    if dup:
+        raise ConfigError(code="config_dup_id", where=f"[tv.{dup[0]}] = [soundbar.{dup[0]}]")
     apps = {}
     for alias, ids in _table(raw.get("apps", {}), "[apps]").items():
         apps[alias] = [ids] if isinstance(ids, str) else _texts(ids, f"[apps] {alias}")
