@@ -218,3 +218,80 @@ def test_wol_uses_the_networks_real_mask(monkeypatch, tv_host, targets):
     monkeypatch.setattr(discovery, "adapter_addresses", lambda: [("192.168.0.20", 22)])
     tv = SamsungTv(TvConfig(id="living", name="L", host=tv_host))
     assert tv.wol_targets() == targets
+
+
+# --- 9. #56: after a dropped confirm the text is typed once, not twice ----------------------------------------------
+def test_a_reconnect_after_a_failed_end_text_types_the_text_once():
+    # send_text() did typing and confirming in one retryable operation: when the socket dropped at
+    # end_text() after the text had got through, the retry typed the whole string a second time.
+    tv = _tv()
+    tv._require_online = lambda: None
+    typed, ended, failed = [], [], []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            if not failed:
+                failed.append(1)
+                raise ConnectionError("socket dropped")
+            ended.append(1)
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    assert tv.send_text("hi", submit=True) == 2
+    assert typed == ["hi"]  # not ["hi", "hi"]
+    assert ended == [1]  # the confirm went out after the reconnect
+    assert tv.send_text("yo", submit=True) == 2
+    assert typed == ["hi", "yo"]  # the next call types again: "already typed" did not leak into it
+
+
+def test_a_failure_while_typing_still_retries_the_typing():
+    # #56's other half: an error on the typing stage means the text never got through, so the full retry
+    # stays right — the split must not skip typing after an attempt that failed before the text landed.
+    tv = _tv()
+    tv._require_online = lambda: None
+    typed, attempts = [], []
+
+    class Remote:
+        def send_text(self, text):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise ConnectionError("socket dropped")
+            typed.append(text)
+
+        def end_text(self):
+            pass
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    assert tv.send_text("hi", submit=True) == 2
+    assert typed == ["hi"]  # the retry typed it, the first attempt only dropped
+
+
+def test_a_confirm_that_keeps_failing_raises_after_typing_once():
+    # both the typing and two confirms went bad: the caller gets DeviceError, but the TV field holds the
+    # text once — a retry of the confirm must never retype.
+    tv = _tv()
+    tv._require_online = lambda: None
+    typed = []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            raise ConnectionError("socket dropped")
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    with pytest.raises(DeviceError):
+        tv.send_text("hi", submit=True)
+    assert typed == ["hi"]
