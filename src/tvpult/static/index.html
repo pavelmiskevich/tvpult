@@ -368,6 +368,9 @@ function errText(code, params, fallback) {
   return code && I18N && I18N.en["err." + code] ? t("err." + code, params) : fallback;
 }
 const capital = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+// Why a device stays closed when its identity is not confirmed (#55): the reason replaces the plain "off" text.
+const closedText = (d, offKey) => d.identity
+  ? capital(errText(d.identity, { name: d.name }, t(offKey))) : t(offKey);
 
 async function api(path, body) {
   const opt = body === undefined ? {} : {
@@ -703,7 +706,7 @@ $("setupDone").onclick = () => { state.setupOpen = false; $("setupDone").hidden 
 function renderTv(d) {
   $("tvName").textContent = d.name;
   let s;
-  if (!d.online) s = d.wake_on_lan ? t("tv.off_wol") : t("tv.off");
+  if (!d.online) s = d.identity ? closedText(d, "tv.off") : (d.wake_on_lan ? t("tv.off_wol") : t("tv.off"));
   else if (d.power !== "on") s = t("tv.standby");
   else s = d.current_app ? t("tv.on_screen", { app: d.current_app }) : (d.model || t("tv.on"));
   if (d.online && (d.wired || d.network)) s += " · " + (d.wired ? t("tv.cable") : d.network);
@@ -747,7 +750,8 @@ function renderQuick(d, on) {
 let dragging = false;
 function renderBar(d) {
   $("barName").textContent = d.name;
-  $("barState").textContent = !d.online ? t("bar.offline") : (d.app ? t("bar.playing", { app: d.app }) : t("bar.online"));
+  $("barState").textContent = !d.online ? closedText(d, "bar.offline")
+    : (d.app ? t("bar.playing", { app: d.app }) : t("bar.online"));
   if (!dragging && typeof d.volume === "number") { $("barVol").value = d.volume; $("barVolOut").textContent = d.volume; }
   $("barMute").textContent = d.muted ? t("bar.unmute") : t("bar.mute");
   ["barVol", "barUp", "barDown", "barMute"].forEach((id) => ($(id).disabled = !d.online));

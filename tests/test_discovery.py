@@ -363,11 +363,14 @@ def test_tv_wrong_device_at_address(monkeypatch):
         tv.send_keys(["ok"])
 
 
-def test_tv_without_configured_mac_is_not_checked(monkeypatch):
+def test_tv_without_configured_mac_is_not_trusted(monkeypatch):
+    # #55: the old rule "no MAC: nothing to check, so allowed" is closed — without a confirmation
+    # an open port alone must not open the device; the reason is visible in the status.
     tv = _tv(mac="")
     monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_B_MAC}
-    assert tv.online()
+    assert not tv.online() and not tv.wrong_device
+    assert tv.status()["identity"] == "tv_mac_missing"
 
 
 def test_tv_status_marks_wrong_device(monkeypatch):
