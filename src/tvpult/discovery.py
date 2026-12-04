@@ -388,10 +388,15 @@ class Wanted:
     mac: str = ""
     uuid: str = ""
     lan_mac: str = ""  # a cabled TV shows this MAC in ARP while still reporting `mac` itself
+    port: int = 0  # the configured control port; 0 = the default for this kind
 
     def arp_macs(self) -> set[str]:
         """MACs the ARP table may legitimately show for this device."""
         return {m for m in (normalize_mac(self.mac), normalize_mac(self.lan_mac)) if m}
+
+    def control_port(self) -> int:
+        """Where this device's control port lives: the configured one, or the default for its kind."""
+        return self.port or (TV_PORT if self.kind == "tv" else CAST_PORT)
 
 
 @dataclass
@@ -419,19 +424,23 @@ def locate(
     wanted = list(wanted)
     tvs_by_mac = {normalize_mac(w.mac): w.id for w in wanted if w.kind == "tv" and normalize_mac(w.mac)}
     casts_by_uuid = {normalize_uuid(w.uuid): w.id for w in wanted if w.kind == "cast" and normalize_uuid(w.uuid)}
-    retry = list(
-        dict.fromkeys(
-            (host, TV_PORT if w.kind == "tv" else CAST_PORT) for w in wanted if (host := (hints or {}).get(w.id))
-        )
-    )
+    # A soundbar configured to another port must be searched there too (#59); with default config
+    # the set is exactly {TV_PORT, CAST_PORT}, so nothing extra gets probed.
+    cast_ports = {CAST_PORT} | {w.control_port() for w in wanted if w.kind == "cast"}
+    scan_ports = tuple(sorted({TV_PORT} | cast_ports))
+    retry = list(dict.fromkeys((host, w.control_port()) for w in wanted if (host := (hints or {}).get(w.id))))
     # The slow retries at the last addresses run alongside the fast scan, not after it.
     with ThreadPoolExecutor(max_workers=len(retry) + 1) as ex:
-        scanning = ex.submit(scan_fn, subnets, (TV_PORT, CAST_PORT))
+        scanning = ex.submit(scan_fn, subnets, scan_ports)
         slow = [(t, ex.submit(slow_connect, *t)) for t in retry]
-        open_ports = list(scanning.result())
-        open_ports += [t for t, fut in slow if fut.result() and t not in open_ports]
-    tv_hosts = [h for h, p in open_ports if p == TV_PORT]
-    cast_hosts = [h for h, p in open_ports if p == CAST_PORT]
+        open_ports: dict[str, set[int]] = {}
+        for host, port in scanning.result():
+            open_ports.setdefault(host, set()).add(port)
+        for (host, port), fut in slow:
+            if fut.result():
+                open_ports.setdefault(host, set()).add(port)
+    tv_hosts = [h for h, ports in open_ports.items() if TV_PORT in ports]
+    cast_hosts = [h for h, ports in open_ports.items() if ports & cast_ports]
     found: dict[str, Found] = {}
     # The scan itself filled the ARP table. A device's own claim (MAC in its API answer, Cast UUID)
     # is accepted only when the ARP table confirms the MAC at that address — otherwise any device on
@@ -453,6 +462,8 @@ def locate(
         dev_id = casts_by_uuid.get(identify_cast_fn(host) or "")
         if not dev_id or dev_id in found:
             continue
+        # A matching UUID confirmed by ARP says WHO this is — stronger proof than the port it answered
+        # on, so an outdated `port` in the config must not make us reject the real device (#59).
         want_mac = macs_by_id.get(dev_id)
         if want_mac and arp_by_ip.get(host) != want_mac:
             log.warning("%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing")
@@ -460,11 +471,14 @@ def locate(
         found[dev_id] = Found(host, "uuid")
 
     # Fallback for Cast devices with a configured MAC whose info endpoint stayed silent: the ARP
-    # table alone, accepted only if that address really is a Cast device.
+    # table alone, accepted only if that address really is a Cast device — on the port it lives at.
     for w in wanted:
         if w.kind == "cast" and w.id not in found and macs_by_id.get(w.id):
             # every address the table holds for that MAC: a device that moved keeps its old entry a while
-            host = next((h for h in cast_hosts if arp_by_ip.get(h) == macs_by_id[w.id]), None)
+            host = next(
+                (h for h in cast_hosts if w.control_port() in open_ports[h] and arp_by_ip.get(h) == macs_by_id[w.id]),
+                None,
+            )
             if host:
                 found[w.id] = Found(host, "arp")
     return found
