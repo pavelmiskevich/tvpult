@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import struct
+from dataclasses import replace
 
 import pytest
 
@@ -484,6 +485,129 @@ def test_ensure_searches_once_when_unreachable(tmp_path, monkeypatch):
     tv = home.tv("tv_a")
     monkeypatch.setattr(SamsungTv, "online", lambda self: self.host == "192.168.2.51")
     assert home.ensure(tv) and tv.host == "192.168.2.51"
+
+
+# --- a soundbar on a configured port (#59) ---------------------------------------------------------
+def _bar_wanted(port):
+    return [Wanted("bar", "cast", mac=BAR_MAC, uuid=BAR_UUID, port=port)]
+
+
+def test_locate_scans_the_configured_cast_port_too():
+    asked = []
+
+    def scan_fn(subnets, ports):
+        asked.append(tuple(ports))
+        return []
+
+    locate(
+        _bar_wanted(9009),
+        [N("192.0.2.0/24")],
+        scan_fn=scan_fn,
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: None,
+        arp_fn=dict,
+    )
+    assert {8001, 8009, 9009} <= set(asked[0])
+
+
+def test_locate_scans_only_default_ports_for_default_config():
+    asked = []
+
+    def scan_fn(subnets, ports):
+        asked.append(tuple(ports))
+        return []
+
+    locate(
+        WANTED,
+        [N("192.0.2.0/24")],
+        scan_fn=scan_fn,
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: None,
+        arp_fn=dict,
+    )
+    assert set(asked[0]) == {8001, 8009}  # nothing extra gets probed when no port is configured
+
+
+def test_locate_finds_soundbar_that_moved_with_nondefault_port():
+    new = "192.0.2.61"  # a fresh address after the move; no hint yet
+
+    def scan_fn(subnets, ports):  # the bar answers only where it was configured
+        return [(new, 9009)] if 9009 in ports else []
+
+    found = locate(
+        _bar_wanted(9009),
+        [N("192.0.2.0/24")],
+        scan_fn=scan_fn,
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.normalize_uuid(BAR_UUID) if h == new else None,
+        arp_fn=lambda: {new: normalize_mac(BAR_MAC)},
+    )
+    assert found == {"bar": Found(new, "uuid")}
+
+
+def test_locate_still_finds_soundbar_on_default_port():
+    # regression insurance for #59: the same move with the default port — green before and after
+    def scan_fn(subnets, ports):
+        return [("192.0.2.60", 8009)] if 8009 in ports else []
+
+    bar = [Wanted("bar", "cast", mac=BAR_MAC, uuid=BAR_UUID)]
+    found = locate(
+        bar,
+        [N("192.0.2.0/24")],
+        scan_fn=scan_fn,
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.normalize_uuid(BAR_UUID),
+        arp_fn=lambda: {"192.0.2.60": normalize_mac(BAR_MAC)},
+    )
+    assert found == {"bar": Found("192.0.2.60", "uuid")}
+
+
+def test_locate_retry_at_hint_uses_configured_port():
+    old = "192.0.2.60"
+    calls = []
+
+    def slow_connect(h, p):
+        calls.append((h, p))
+        return (h, p) == (old, 9009)
+
+    found = locate(
+        _bar_wanted(9009),
+        [],
+        hints={"bar": old},
+        scan_fn=lambda s, p: [],
+        slow_connect=slow_connect,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.normalize_uuid(BAR_UUID),
+        arp_fn=lambda: {old: normalize_mac(BAR_MAC)},
+    )
+    assert found == {"bar": Found(old, "uuid")}
+    assert calls == [(old, 9009)]  # the slow retry knocks on the configured port, not 8009
+
+
+def test_locate_arp_only_fallback_requires_the_configured_port():
+    # the ARP MAC shows at a host open on 8009, but our bar lives on 9009: not proof it is ours
+    arp = {"192.0.2.62": normalize_mac(BAR_MAC)}
+    found = locate(
+        _bar_wanted(9009),
+        [],
+        scan_fn=lambda s, p: [("192.0.2.62", 8009)],
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: None,  # the info endpoint stays silent: only ARP could point at it
+        arp_fn=lambda: arp,
+    )
+    assert found == {}
+
+
+def test_home_wanted_carries_the_soundbar_port(tmp_path):
+    cfg = _config()
+    cfg.soundbars["bar"] = replace(cfg.soundbars["bar"], port=9009)
+    home = Home(cfg, book_path=tmp_path / "a.json")
+    assert {w.id: w.control_port() for w in home._wanted()} == {"tv_a": 8001, "tv_b": 8001, "bar": 9009}
 
 
 # --- server retries after relocation ---------------------------------------------------------------

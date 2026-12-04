@@ -933,7 +933,8 @@ class Home:
     # --- discovery --------------------------------------------------------------
     def _wanted(self) -> list[discovery.Wanted]:
         return [discovery.Wanted(t.cfg.id, "tv", mac=t.cfg.mac, lan_mac=t.cfg.lan_mac) for t in self.tvs.values()] + [
-            discovery.Wanted(b.cfg.id, "cast", mac=b.cfg.mac, uuid=b.cfg.uuid) for b in self.bars.values()
+            discovery.Wanted(b.cfg.id, "cast", mac=b.cfg.mac, uuid=b.cfg.uuid, port=b.cfg.port)
+            for b in self.bars.values()
         ]
 
     def subnets(self):
