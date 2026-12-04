@@ -149,6 +149,86 @@ def test_revoke_and_renew(auth):
     assert auth.renew_pin() != old or auth.pin != old
 
 
+# --- one data dir, two `serve --lan` instances (#65) ------------------------------------------------
+# Two instances can share sessions.json. The file on disk is the truth about sessions: an instance
+# re-reads it before touching the list, so a revocation in one takes effect in the other and the
+# next write there unions with the disk instead of overwriting it with a stale copy.
+
+
+@pytest.fixture
+def store(tmp_path):
+    return tmp_path / "sessions.json"
+
+
+def test_signed_in_in_one_instance_is_valid_in_the_other(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    token = a.sign_in("192.0.2.10", "123456", "Phone")
+    assert b.valid(token)  # b sees the session a just wrote
+
+
+def test_revoked_in_one_instance_stops_working_in_the_other(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    token = a.sign_in("192.0.2.10", "123456")
+    b = LanAuth(store, clock=clock, pin="123456")  # started after: it has the session, as any phone call showed
+    assert a.revoke(a.sessions()[0]["id"])  # the phone is revoked at a's computer
+    assert not b.valid(token)  # b drops it without a restart (#65: b kept answering from its copy)
+    assert b.sessions() == []
+
+
+def test_both_instances_keep_sessions_from_both(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    ta = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    tb = b.sign_in("192.0.2.11", "123456", "Phone 2")  # on main this wrote b's stale copy over a's
+    assert {s["label"] for s in a.sessions()} == {s["label"] for s in b.sessions()} == {"Phone 1", "Phone 2"}
+    assert all(a.valid(t) and b.valid(t) for t in (ta, tb))
+    assert len(json.loads(store.read_text(encoding="utf-8"))["sessions"]) == 2
+
+
+def test_a_revoked_session_is_not_resurrected_by_the_other_writing(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    tx = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    xid = a.sessions()[0]["id"]
+    b = LanAuth(store, clock=clock, pin="123456")  # the second instance started later and saw x
+    ty = b.sign_in("192.0.2.11", "123456", "Phone 2")
+    assert a.revoke(xid)  # at a's computer
+    tz = b.sign_in("192.0.2.12", "123456", "Phone 3")  # b writes again — on main its stale copy
+    disk = {s["id"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]}  # revived x
+    assert xid not in disk
+    assert disk == {s["id"] for s in b.sessions()}
+    zid = next(s["id"] for s in b.sessions() if s["label"] == "Phone 3")
+    assert b.revoke(zid)  # a later revoke by b must not revive x either
+    assert xid not in {s["id"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]}
+    assert not b.valid(tx) and b.valid(ty) and not b.valid(tz)
+
+
+def test_reopening_the_store_sees_only_live_sessions(store, clock):
+    a = LanAuth(store, clock=clock, pin="123456")
+    tx = a.sign_in("192.0.2.10", "123456")
+    a.revoke(a.sessions()[0]["id"])
+    b = LanAuth(store, clock=clock, pin="123456")
+    tb = b.sign_in("192.0.2.11", "123456")
+    again = LanAuth(store, clock=clock)
+    assert again.valid(tb) and not again.valid(tx)
+    assert [s["id"] for s in again.sessions()] == [s["id"] for s in b.sessions()]
+
+
+def test_share_stays_per_instance(store, clock):
+    # wrong-PIN protection guards one process/port; sharing it would shift the "5 per address" meaning,
+    # so b keeps its own counters even over the same file
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    for _ in range(PER_ADDRESS_FAILS):
+        with pytest.raises(SignInError):
+            a.sign_in("192.0.2.20", "000000")
+    with pytest.raises(SignInError) as e:
+        a.sign_in("192.0.2.20", "123456")
+    assert e.value.status == 429
+    assert b.valid(b.sign_in("192.0.2.20", "123456"))  # b never saw a's failures
+    assert not b.paused and a.paused is False and a.wrong_pins() == PER_ADDRESS_FAILS
+
+
 def test_cookie_helpers():
     assert cookie_token(f"a=1; {COOKIE}=abc; b=2") == "abc"
     assert cookie_token(None) is None and cookie_token("x=1") is None

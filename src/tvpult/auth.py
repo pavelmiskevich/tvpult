@@ -3,7 +3,10 @@
 The remote normally listens only on this computer. With --lan it also listens on the LAN address, and
 there every API call needs a session: a phone enters a 6-digit PIN once (shown only on the computer itself)
 and gets a random session token in an HttpOnly cookie. Only SHA-256 hashes of tokens are stored on disk,
-so the sessions file alone can't be used to sign in. Sessions can be revoked from the computer.
+so the sessions file alone can't be used to sign in. Sessions can be revoked from the computer. Two
+instances may share one data dir: the file is the truth about sessions, so the list is re-read from it
+before every use — a revocation in one instance reaches the other, and a write there can't resurrect
+what this one revoked.
 
 Brute force: 5 wrong PINs from one address lock that address for 10 minutes. A device on the Wi-Fi isn't
 limited to one address, so there is an overall limit too: 20 wrong PINs from all addresses together within an
@@ -121,6 +124,14 @@ class LanAuth:
         cutoff = self._clock() - SESSION_DAYS * 86400
         return [s for s in sessions if s.created >= cutoff and len(s.token_hash) == 64]
 
+    def _reload(self) -> None:
+        """The file on disk is the truth about sessions: another `serve --lan` over the same data dir
+        may have signed a phone in or revoked one since our last call. Re-read under self._lock (which
+        only ever serializes this process) before every read or write of the list, so _save() unions
+        with the disk instead of overwriting it with a stale copy (#65). Rate-limit state stays
+        per-instance on purpose: it guards one port, not the shared file."""
+        self._sessions = self._load()
+
     def _save(self) -> None:
         self.store.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.store.with_suffix(".tmp")
@@ -141,6 +152,7 @@ class LanAuth:
         """Check the PIN; return a new session token, or raise SignInError (401 wrong, 429 locked or paused)."""
         now = self._clock()
         with self._lock:
+            self._reload()
             self._forget_old(now)
             if self.paused:  # even the right PIN: otherwise the pause wouldn't stop a guesser
                 raise SignInError(429, "pin_paused")
@@ -171,11 +183,13 @@ class LanAuth:
         h = _hash(token)
         cutoff = self._clock() - SESSION_DAYS * 86400
         with self._lock:
+            self._reload()
             return any(hmac.compare_digest(s.token_hash, h) and s.created >= cutoff for s in self._sessions)
 
     # --- management (computer only) ---------------------------------------------------
     def sessions(self) -> list[dict[str, object]]:
         with self._lock:
+            self._reload()
             self._forget_old(self._clock())
             return [{"id": s.id, "created": s.created, "label": s.label} for s in self._sessions]
 
@@ -187,6 +201,7 @@ class LanAuth:
 
     def revoke(self, session_id: str) -> bool:
         with self._lock:
+            self._reload()
             before = len(self._sessions)
             self._sessions = [s for s in self._sessions if s.id != session_id]
             if len(self._sessions) == before:
