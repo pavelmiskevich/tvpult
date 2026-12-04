@@ -159,8 +159,8 @@ def test_pair_skips_an_id_taken_by_a_soundbar(paired):
         adapters_fn=list,
         find_tvs_fn=lambda subnets: [_sighting()],
     )
-    home.setup_scan()
-    assert home.setup_pair("c1", "Бар")["id"] == "bar-2"  # the soundbar's id is taken: the wizard steps around it
+    cid = home.setup_scan()[0]["cid"]  # the id of this search, taken from its result — never written out by hand
+    assert home.setup_pair(cid, "Бар")["id"] == "bar-2"  # the soundbar's id is taken: the wizard steps around it
 
 
 def test_empty_name_falls_back_to_the_model(paired):
