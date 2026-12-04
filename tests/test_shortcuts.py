@@ -3,8 +3,10 @@
 The platform is passed in, so every system CI runs on checks all three.
 """
 
+import os
 import plistlib
 import struct
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -131,7 +133,9 @@ def test_a_folder_that_cant_be_written_is_one_error(home_dir):
 @pytest.mark.parametrize(("platform", "hint"), [("linux", "Allow Launching"), ("darwin", "Launchpad")])
 def test_cli_prints_every_place_and_a_hint(monkeypatch, capsys, platform, hint):
     use_lang("en")
-    monkeypatch.setattr(cli, "_make_shortcut", lambda lan=False: ["/a/tvpult.desktop", "/b/tvpult.desktop"])
+    monkeypatch.setattr(
+        cli, "_make_shortcut", lambda lan=False, config=None, data_dir=None: ["/a/tvpult.desktop", "/b/tvpult.desktop"]
+    )
     monkeypatch.setattr(sys, "platform", platform)
     assert cli.main(["shortcut"]) == 0
     out = capsys.readouterr().out
@@ -155,3 +159,121 @@ def test_mac_browser_in_the_users_applications(home_dir, monkeypatch):
     if Path("/Applications/Google Chrome.app").exists():  # a real Mac with Chrome finds that first
         pytest.skip("Chrome is installed system-wide here")
     assert cli._browser("darwin") == str(exe)
+
+
+# --- #62: the shortcut carries the --config/--data-dir it was given --------------------------------------
+
+
+def test_shortcut_arguments_keeps_given_paths_absolute_and_before_the_command(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # a relative path is resolved from the current directory, at generation time
+    cfg = Path("My Files") / "devices.toml"  # relative, with a space: the shortcut must get an absolute quoted path
+    data = Path("My Data")
+    args = cli.shortcut_arguments(config=cfg, data_dir=data, lan=True)
+    assert args == [
+        "-m",
+        "tvpult",
+        "--config",
+        os.path.abspath("My Files/devices.toml"),
+        "--data-dir",
+        os.path.abspath("My Data"),
+        "app",
+        "--lan",
+    ]
+    assert args.index("--config") < args.index("app")  # tvpult's global options go before the subcommand
+    assert args.index("--data-dir") < args.index("app")
+
+
+def test_shortcut_arguments_stays_unchanged_without_paths():
+    assert cli.shortcut_arguments() == ["-m", "tvpult", "app"]
+    assert cli.shortcut_arguments(lan=True) == ["-m", "tvpult", "app", "--lan"]
+    cfg = os.path.join(os.getcwd(), "c.toml")
+    assert cli.shortcut_arguments(config="c.toml") == ["-m", "tvpult", "--config", cfg, "app"]  # --lan stays off
+
+
+def test_linux_shortcut_quotes_the_given_path_for_the_desktop_spec():
+    # a fixed POSIX path so the quoting is exactly the Desktop Entry spec on every runner
+    data = PurePosixPath("/home/ann/.local/share/tvpult")
+    args = ["-m", "tvpult", "--config", "/home/ann/My Files/devices.toml", "--data-dir", "/home/ann/My Data", "app"]
+    e = _entry(shortcuts.desktop_entry("/home/ann/.venv/bin/python", args, "TV", "c", data / "i.png", data))
+    assert e["Exec"] == (
+        '/home/ann/.venv/bin/python -m tvpult --config "/home/ann/My Files/devices.toml"'
+        ' --data-dir "/home/ann/My Data" app'
+    )
+
+
+def test_mac_shortcut_quotes_the_given_path_for_the_shell():
+    # a fixed POSIX path so shlex quoting is exact on every runner
+    script = shortcuts.launcher_script(
+        "/Users/o'neil/.venv/bin/python",
+        ["-m", "tvpult", "--config", "/Users/ann/My Files/devices.toml", "app"],
+        PurePosixPath("/Users/ann/.local/share/tvpult"),
+    )
+    assert "exec '/Users/o'\"'\"'neil/.venv/bin/python' -m tvpult" in script
+    assert " --config '/Users/ann/My Files/devices.toml' app\n" in script
+
+
+def test_windows_arguments_quotes_the_path_for_the_lnk():
+    # the .lnk Arguments field is parsed like a Windows command line, then embedded in a PowerShell literal
+    from tvpult.cli import shortcut_script
+
+    arguments = subprocess.list2cmdline(["-m", "tvpult", "--config", r"C:\My Files\devices.toml", "app", "--lan"])
+    s = shortcut_script(r"C:\py\pythonw.exe", arguments, Path(r"C:\Data"), Path(r"C:\Data\tvpult.ico"))
+    assert r"""$s.Arguments = '-m tvpult --config "C:\My Files\devices.toml" app --lan'""" in s
+
+
+def test_make_shortcut_on_linux_carries_the_explicit_paths(home_dir, tmp_path):
+    use_lang("en")
+    (home_dir / "Desktop").mkdir()
+    cfg = tmp_path / "My Files" / "devices.toml"
+    cfg.parent.mkdir()
+    cfg.write_text("", encoding="utf-8")
+    data = tmp_path / "My Data"
+    data.mkdir()
+    made = cli._make_shortcut(platform="linux", config=cfg, data_dir=data)
+    exec_ = _entry(Path(made[0]).read_text(encoding="utf-8"))["Exec"]
+    assert exec_.endswith(" app") and "--lan" not in exec_
+    assert exec_.index("--config") < exec_.index("app") and "--data-dir" in exec_
+    assert "My Files" in exec_ and "My Data" in exec_  # the absolute path (a no-separator segment) survived
+
+
+def test_make_shortcut_on_mac_carries_the_explicit_paths(home_dir, tmp_path):
+    use_lang("en")
+    cfg = tmp_path / "My Files" / "devices.toml"
+    cfg.parent.mkdir()
+    cfg.write_text("", encoding="utf-8")
+    data = tmp_path / "My Data"
+    data.mkdir()
+    cli._make_shortcut(platform="darwin", config=cfg, data_dir=data)
+    script = (home_dir / "Applications/TV Remote.app/Contents/MacOS/tvpult").read_text(encoding="utf-8")
+    assert script.rstrip("\n").endswith(" app")
+    assert "--config" in script and "--data-dir" in script and "My Files" in script and "My Data" in script
+
+
+def test_make_shortcut_on_windows_carries_the_explicit_paths(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
+    monkeypatch.setattr(cli, "shortcut_script", lambda t, a, w, i: seen.setdefault("arguments", a) and "")
+
+    class Done(Exception):
+        pass
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Done()))
+    cfg = tmp_path / "My Files" / "devices.toml"
+    cfg.parent.mkdir()
+    cfg.write_text("", encoding="utf-8")
+    data = tmp_path / "My Data"
+    data.mkdir()
+    with pytest.raises(Done):
+        cli._make_shortcut(platform="win32", config=cfg, data_dir=data, lan=True)
+    arguments = seen["arguments"]
+    assert arguments.endswith(" app --lan")
+    assert arguments.index("--config") < arguments.index("app") and "--data-dir" in arguments
+    assert "My Files" in arguments
+
+
+def test_make_shortcut_ignores_paths_that_were_not_given(home_dir):
+    use_lang("en")
+    (home_dir / "Desktop").mkdir()
+    made = cli._make_shortcut(platform="linux")  # no --config/--data-dir: the shortcut keeps the default profile
+    exec_ = _entry(Path(made[0]).read_text(encoding="utf-8"))["Exec"]
+    assert exec_.endswith(" -m tvpult app") and "--config" not in exec_ and "--data-dir" not in exec_

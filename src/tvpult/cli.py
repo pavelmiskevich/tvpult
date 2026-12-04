@@ -249,37 +249,71 @@ def shortcut_target(executable: str | None = None, platform: str | None = None) 
     raise DeviceError(code="no_pythonw", exe=exe)
 
 
-def _make_shortcut(lan: bool = False, platform: str | None = None) -> list[str]:
+def _launch_path(value: str | Path) -> str:
+    """The absolute path for the shortcut to launch with: a relative one is resolved against the *current*
+    directory (the shortcut will start elsewhere), and a symlink or UNC path is kept as given — resolving
+    it now would pin the shortcut to wherever the link happens to point today.
+    """
+    return os.path.abspath(os.fspath(value))
+
+
+def shortcut_arguments(
+    base: str = "-m tvpult app", config: str | Path | None = None, data_dir: str | Path | None = None, lan: bool = False
+) -> list[str]:
+    """The shortcut's launch tokens: `-m tvpult app` plus any paths the user passed explicitly.
+
+    `--config`/`--data-dir` are tvpult's global options, so they go before the `app` subcommand (as on the
+    command line); `--lan` belongs to `app` and comes after. Paths are stored absolute so the shortcut opens
+    the same profile from wherever it is started. With no paths given the command is just `base`.
+    """
+    tokens = base.split()
+    command = tokens.pop()  # "app"; the global options have to come before it
+    if config:
+        tokens += ["--config", _launch_path(config)]
+    if data_dir:
+        tokens += ["--data-dir", _launch_path(data_dir)]
+    tokens.append(command)
+    if lan:
+        tokens.append("--lan")
+    return tokens
+
+
+def _make_shortcut(
+    lan: bool = False, platform: str | None = None, config: str | Path | None = None, data_dir: str | Path | None = None
+) -> list[str]:
     """Create the shortcut ("TV Remote" / «Пульт ТВ», by the system language); returns where it went.
 
     Windows: on the desktop. Linux: in the applications menu, and on the desktop if there is one.
     macOS: an app in ~/Applications. It starts the remote in its own window and stops when that is closed.
 
     lan: the shortcut also opens the remote to phones on the home network (PIN sign-in).
+    config/data_dir: the paths the command was given (if any); the shortcut keeps them, so it opens
+    that profile rather than the default one.
     """
     from . import shortcuts
     from .icon import write_icon
 
     platform = platform or sys.platform
-    target, arguments = shortcut_target(platform=platform)
-    if lan:
-        arguments += " --lan"
+    target, base = shortcut_target(platform=platform)
+    tokens = shortcut_arguments(base, config, data_dir, lan)
     try:
         if platform == "darwin":
             app = shortcuts.make_mac_app(
-                target, arguments.split(), shortcut_name(), _version(), paths.data_dir(), Path.home() / "Applications"
+                target, tokens, shortcut_name(), _version(), paths.data_dir(), Path.home() / "Applications"
             )
             return [str(app)]
         if platform != "win32":
             apps, desktop = shortcuts.linux_dirs()
             made = shortcuts.make_linux_shortcut(
-                target, arguments.split(), shortcut_name(), t("shortcut.description"), paths.data_dir(), apps, desktop
+                target, tokens, shortcut_name(), t("shortcut.description"), paths.data_dir(), apps, desktop
             )
             return [str(p) for p in made]
     except OSError as e:
         raise DeviceError(code="shortcut", detail=str(e)) from e
     icon = paths.data_dir() / "tvpult.ico"
     write_icon(icon)
+    # the .lnk stores one argument string, parsed like a Windows command line: quote each path as such
+    arguments = subprocess.list2cmdline(tokens)
     script = shortcut_script(target, arguments, paths.data_dir(), icon)
     # -EncodedCommand (UTF-16LE base64): the Cyrillic name survives; a plain -Command argument
     # turned it into '?', which Windows refuses in file names.
@@ -401,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "shortcut":
         try:
-            for path in _make_shortcut(lan=a.lan):
+            for path in _make_shortcut(lan=a.lan, config=a.config, data_dir=a.data_dir):
                 print(t("cli.shortcut_made"), path)
             if sys.platform == "darwin":
                 print(t("cli.shortcut_mac_hint"))
