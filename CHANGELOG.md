@@ -41,6 +41,28 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- Text typed into a TV arrives once (#56): when the "end of text" confirm is lost during a reconnect, the driver
+  resumes at that confirm instead of typing the whole string again.
+- A soundbar reachable only on its configured Cast port is found again after it changes address (#59): the scan
+  and the retries at the last address knock on that port, and an ARP-only fallback accepts a host only when it
+  answers there.
+- One device answering with unexpected JSON no longer hides every healthy TV from a search (#58): such answers
+  are skipped field by field and the scan keeps walking the host list.
+- Keyboard shortcuts belong to the TV screen (#60): the hotkeys always reach the TV while the remote page keeps
+  its own controls, and Enter activates the button it stands on instead of also sending the TV's Enter.
+- Wake-on-LAN takes the `mac` in any form written in `devices.toml` (#61): uppercase, `aa-bb-cc-dd-ee-ff` or
+  without separators are normalized when the config is read.
+- `tvpult shortcut --config … --data-dir …` carries those paths into the shortcut (#62): opening it starts the
+  same profile the command pointed at, not the default one.
+- A config path that can't be read gives one line naming the file instead of a traceback (#63): a folder instead
+  of a file has its own message, other read failures keep the OS reason, and a missing file still means the
+  first-run wizard.
+- Two tvpult instances sharing one data directory overwrite each other's sign-in sessions far less often (#65):
+  every session operation re-reads the shared sessions file first and writes it in one atomic step.
+- A `--port` outside 1-65535 stops with one line naming the port before any server, window or QR appears (#64):
+  `0` used to quietly listen on another port while everything showed port 0, and huge values died in a traceback.
+- A failed soundbar status check no longer leaves its network connection open (#66): each Cast client is closed
+  when its wait fails.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from
@@ -53,6 +75,13 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   Content-Security-Policy with a fresh nonce for its one script; a client that stays silent for 10 seconds is
   dropped instead of holding a thread; an unexpected error answers a fixed text (`internal`) and logs the
   details; at most 20 keys per request; `true`/`false` are no longer taken as a volume level.
+- A device is only trusted when something confirms it (#55): a TV without `mac` and a soundbar without both a
+  Cast UUID and a backup MAC were believed on an open port alone, so if the address later served another device,
+  commands and the pairing token went to whoever answered. Both stay closed until a confirmation exists, and the
+  remote — page and command line — names the missing one.
+- The sign-in PIN stays out of `tvpult.log` (#54): a windowless (shortcut) launch wrote the LAN line with the
+  live PIN to the log the error page asks users to attach; the local page and an interactive console still show
+  the PIN.
 
 ### Changed
 - Looser lower bounds for the dependencies (`platformdirs>=4.0`, `tomlkit>=0.12`, `pychromecast>=14.0`,
