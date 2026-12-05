@@ -407,10 +407,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("paths", help=t("cli.cmd.paths"))
 
     a = p.parse_args(argv)
-    if a.cmd in ("serve", "app") and not 1 <= a.port <= 65535:
-        # before the "already running?" check, the browser and the bind: a bad port is one line, no traceback
-        print(t("cli.bad_port", port=a.port), file=sys.stderr)
-        return 2
     paths.use_paths(a.config, a.data_dir)
     _windowless_output()
     logging.basicConfig(
@@ -426,6 +422,11 @@ def main(argv: list[str] | None = None) -> int:
         fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logging.getLogger().addHandler(fh)
         logging.info("tvpult app starting (port %s)", a.port)
+    if a.cmd in ("serve", "app") and not 1 <= a.port <= 65535:
+        # before the "already running?" check, the browser and the bind: a bad port is one line, no traceback;
+        # #94: the check sits after the windowless redirect, so a pythonw start leaves the reason in tvpult.log
+        print(t("cli.bad_port", port=a.port), file=sys.stderr)
+        return 2
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
