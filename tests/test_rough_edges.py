@@ -62,8 +62,10 @@ def test_cli_busy_port_is_one_line(capsys):
 @pytest.mark.parametrize(("has_lan", "warned"), [(False, True), (True, False)])
 def test_app_lan_on_a_running_remote_without_lan_says_so(monkeypatch, capsys, has_lan, warned):
     opened = []
+    same = {"config": str(config.config_file().resolve()), "data_dir": str(config.data_dir().resolve())}
     monkeypatch.setattr(cli, "_our_server_running", lambda port: True)
     monkeypatch.setattr(cli, "_running_with_lan", lambda port: has_lan)
+    monkeypatch.setattr(cli, "_running_profile", lambda port: same)  # #89 asks who holds the port first
     monkeypatch.setattr(cli, "_open_remote", opened.append)
     use_lang("en")
     try:

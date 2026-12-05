@@ -45,6 +45,13 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   search now publishes its list and its id token in one step, so a page is either paired with a TV its own
   search showed or asked to search again. Before, the list of one search could be handed out under the token of
   the other, and the page that pressed **Connect** next got the TV nobody there had chosen.
+- The shortcut of a second profile no longer shows the TVs of the first one (#89): when the port is already
+  taken, the remote on it names the two places it works with — its `devices.toml` and its data folder, both
+  spelled out fully by the process that opened them — and only a start that matches both gets that window
+  back. A different profile is named instead: both of its places, in the console and in the log file, with a
+  hint to give this one a port of its own, which `tvpult shortcut --port` now does. A profile chosen by name
+  is not opened on a port that names nothing, rather than show you somebody else's TVs; the shared default
+  one still gets its window back, as it did before.
 - A soundbar is only reported as found where it can actually be driven (#91): when its UUID matches at a
   host that does not answer on the port configured for it, the address is not remembered and the log says
   the port stays closed — instead of a device that appears online for a moment and never obeys again.

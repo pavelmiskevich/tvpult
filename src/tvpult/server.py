@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 from .auth import LanAuth, SignInError, cookie_token, device_label, set_cookie
 from .catalog import UnknownKey, app_names
-from .config import APP_ALIAS, MAX_QUICK_APPS, SECTIONS, clean_name, config_file
+from .config import APP_ALIAS, MAX_QUICK_APPS, SECTIONS, clean_name, config_file, data_dir
 from .devices import CANDIDATE_ID, DeviceError, Home, TextProgress
 from .errors import TvpultError
 from .i18n import page_strings, t
@@ -421,6 +421,17 @@ def make_handler(
                     self._err(HTTPStatus.NOT_FOUND, "not_found")
                     return
                 self._json(HTTPStatus.OK, self._lan_info())
+                return
+            if path == "/api/profile":  # what this remote works with, for a start that asks (#89)
+                if role != "local":
+                    self._err(HTTPStatus.NOT_FOUND, "not_found")
+                    return
+                # spelled out fully, and by this process: its working folder is the only one that knows
+                # which file a name without a folder means, and the one asking has a different folder
+                self._json(
+                    HTTPStatus.OK,
+                    {"config": str(config_file().resolve()), "data_dir": str(data_dir().resolve())},
+                )
                 return
             if not self._signed_in():
                 return
