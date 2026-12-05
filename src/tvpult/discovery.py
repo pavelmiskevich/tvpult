@@ -467,6 +467,7 @@ def locate(
             log.warning("%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing")
             continue
         found[dev_id] = Found(host, "mac")
+    port_by_id = {w.id: w.control_port() for w in wanted if w.kind == "cast"}
     for host in cast_hosts:
         dev_id = casts_by_uuid.get(identify_cast_fn(host) or "")
         if not dev_id or dev_id in found:
@@ -476,6 +477,17 @@ def locate(
         want_mac = macs_by_id.get(dev_id)
         if want_mac and arp_by_ip.get(host) != want_mac:
             log.warning("%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing")
+            continue
+        # #91: identity is proven, but control still dials the configured port — remember the address
+        # as working only when that port answers there, exactly like the ARP-only fallback below.
+        # A UUID on another port says "the config points at a port this device does not use", not "found".
+        if port_by_id.get(dev_id) not in open_ports[host]:
+            log.warning(
+                "%s answered as %s, but its configured port %s stays closed there — not remembered",
+                host,
+                dev_id,
+                port_by_id.get(dev_id),
+            )
             continue
         found[dev_id] = Found(host, "uuid")
 
