@@ -106,7 +106,7 @@ def dispatch(home: Home, method: str, path: str, body: dict[str, Any]) -> Any:
     except DeviceError as first:
         if _found_elsewhere(home, kind, dev_id, action):
             try:
-                return _act(home, kind, dev_id, action, body)
+                return _act(home, kind, dev_id, action, body, resume=True)
             except DeviceError as e:
                 raise ApiError.from_error(HTTPStatus.CONFLICT, e) from e
         raise ApiError.from_error(HTTPStatus.CONFLICT, first) from first
@@ -169,8 +169,12 @@ def _number(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _act(home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any]) -> Any:
-    """Run one action. DeviceError propagates (dispatch decides about retrying)."""
+def _act(home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any], resume: bool = False) -> Any:
+    """Run one action. DeviceError propagates (dispatch decides about retrying).
+
+    resume tells the action it is the retry after a search found the device elsewhere: an action with
+    progress of its own — typing text (#92) — carries on from where it stopped instead of starting over.
+    """
     try:
         if kind == "tv":
             tv = home.tv(dev_id)
@@ -190,7 +194,7 @@ def _act(home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any]) 
                 text = body.get("text")
                 if not isinstance(text, str) or not text:
                     raise ApiError(HTTPStatus.BAD_REQUEST, "text_required")
-                return {"typed": tv.send_text(text, submit=bool(body.get("submit")))}
+                return {"typed": tv.send_text(text, submit=bool(body.get("submit")), resume=resume)}
             if action == "power":
                 on = body.get("on")
                 if not isinstance(on, bool):

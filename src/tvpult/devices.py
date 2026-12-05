@@ -118,6 +118,7 @@ class SamsungTv:
         self._scan_at = 0.0  # when every app was last asked
         self._identity = _Identity()
         self._arp_fn = discovery.read_arp
+        self._awaiting_confirm: str | None = None  # text already in the TV's field, waiting for the confirm
         self.switched_off = False  # turned off from the remote: missing on purpose, not searched for
 
     # --- address ----------------------------------------------------------------
@@ -426,13 +427,19 @@ class SamsungTv:
 
         return self._with_remote(go)
 
-    def send_text(self, text: str, submit: bool = False) -> int:
-        """Type into the text field currently open on the TV (search box, password...)."""
+    def send_text(self, text: str, submit: bool = False, resume: bool = False) -> int:
+        """Type into the text field currently open on the TV (search box, password...).
+
+        resume marks the same request being tried again after a search found the TV at another address
+        (#92): text that is already in the field stays there, only the confirm goes out a second time.
+        """
         if not text or len(text) > 256:
             raise DeviceError(code="text_length")
         self._require_online()
+        if not resume:
+            self._awaiting_confirm = None  # a new request types for itself, whatever an older one left behind
 
-        typed: list[str] = []
+        typed: list[str] = [text] if resume and self._awaiting_confirm == text else []
 
         def go(tv):
             # #56: typing and the confirming end_text() are separate steps. Once the text is through, a
@@ -441,11 +448,16 @@ class SamsungTv:
             if not typed:
                 tv.send_text(text)
                 typed.append(text)
+                self._awaiting_confirm = text  # #92: in the field now, so any retry of this request knows
             if submit:
                 tv.end_text()
             return len(text)
 
-        return self._with_remote(go)
+        # A DeviceError leaves the flag set: the text is in the field and the retry confirms it. Clearing
+        # it here on success is what keeps the next request typing.
+        out = self._with_remote(go)
+        self._awaiting_confirm = None
+        return out
 
     def resolve_app(self, app: str) -> str:
         for a in self.installed_apps():
