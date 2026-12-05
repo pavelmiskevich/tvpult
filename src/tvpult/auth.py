@@ -6,9 +6,10 @@ and gets a random session token in an HttpOnly cookie. Only SHA-256 hashes of to
 so the sessions file alone can't be used to sign in. Sessions can be revoked from the computer. Two
 instances may share one data dir: the file is the truth about sessions, so the list is re-read from it
 before it is read or changed — a revocation in one instance reaches the other, and a write there can't
-resurrect what this one revoked. A file that cannot be read right now (a scanner, a folder sync) is
-left exactly as it is: the instance works from its last good list and writes nothing until a read
-works again.
+resurrect what this one revoked. Changing it happens while `sessions.json.lock` next to it is held, so two
+instances signing a phone in at the same moment keep both phones (#86) rather than writing over each other.
+A file that cannot be read right now (a scanner, a folder sync) is left exactly as it is: the instance works
+from its last good list and writes nothing until a read works again.
 
 Brute force: 5 wrong PINs from one address lock that address for 10 minutes. A device on the Wi-Fi isn't
 limited to one address, so there is an overall limit too: 20 wrong PINs from all addresses together within an
@@ -28,11 +29,17 @@ import secrets
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import TvpultError
+
+if os.name == "nt":  # the two ways to hold a file for one writer; the OS takes it back if a process dies
+    import msvcrt
+else:
+    import fcntl
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +51,8 @@ TOTAL_FAILS = 20  # wrong PINs from all addresses together …
 TOTAL_WINDOW = 3600  # … within this time pause sign-in until a new PIN is made on the computer
 SAVE_TRIES = 5  # attempts to move a freshly written file over the store …
 SAVE_WAIT = 0.02  # … with this tiny pause: on Windows a reader of the store blocks the move (WinError 5)
+LOCK_TRIES = 200  # attempts to hold the store while the other tvpult of this data dir writes …
+LOCK_WAIT = 0.02  # … so at most 4 s: writing the list takes milliseconds, so this only waits out a stuck one
 
 
 def new_pin() -> str:
@@ -92,6 +101,29 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+def _hold(fd: int) -> bool:
+    """One try at holding this file for writing; False while another writer has it. The OS takes the lock
+    back when the process dies, so a crashed instance can never leave the store locked behind it."""
+    try:
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # one byte of an empty file is enough to hold the whole of it
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # per open file: two instances, two locks
+        return True
+    except OSError:  # WinError 33 / EAGAIN: the other tvpult of this data dir is in the middle of a write
+        return False
+
+
+def _release(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:  # closing the file below lets go of the lock anyway, and that is the same thing
+        pass
+
+
 class SignInError(TvpultError):
     def __init__(self, status: int, code: str):
         super().__init__(code=code)
@@ -120,6 +152,34 @@ class LanAuth:
         self._sessions: list[Session] = [] if loaded is None else loaded
 
     # --- persistence --------------------------------------------------------------
+    @contextmanager
+    def _writing_store(self) -> Iterator[None]:
+        """Hold the store while this instance reads it, changes the list and writes it back (#86).
+
+        `self._lock` only ever serializes this process, so over one shared data dir the other instance
+        could write its list while we stood between reading and replacing ours — and whichever write
+        landed last quietly dropped the phone the other one had just signed in. The lock lives in a file
+        of its own next to the store (replacing sessions.json would move a lock taken on it out from
+        under whoever holds it), and the OS takes it back from a process that dies, so a crash cannot
+        leave every phone locked out. Readers need no lock: a replacement is one step, and _load() of a
+        half-open file is what the retries in _reload() are for.
+        """
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.store.with_name(self.store.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            for _ in range(LOCK_TRIES):
+                if _hold(fd):
+                    break
+                time.sleep(LOCK_WAIT)
+            else:  # far longer than a write takes: only a stuck or wedged process holds the store this long
+                raise OSError(f"{self.store} is held by another tvpult — try again in a moment")
+            try:
+                yield
+            finally:
+                _release(fd)
+        finally:
+            os.close(fd)
+
     def _load(self) -> list[Session] | None:
         """The sessions on disk, or None when the file could not be read or parsed right now. The
         difference matters: "no file yet" really means no sessions, while "unreadable" (an antivirus
@@ -198,7 +258,7 @@ class LanAuth:
     def sign_in(self, address: str, pin: object, label: str = "") -> str:
         """Check the PIN; return a new session token, or raise SignInError (401 wrong, 429 locked or paused)."""
         now = self._clock()
-        with self._lock:
+        with self._lock, self._writing_store():  # nobody writes over our list while we check and change it (#86)
             self._reload()
             self._forget_old(now)
             if self.paused:  # even the right PIN: otherwise the pause wouldn't stop a guesser
@@ -252,8 +312,8 @@ class LanAuth:
             return len(self._all_fails)
 
     def revoke(self, session_id: str) -> bool:
-        with self._lock:
-            self._reload()
+        with self._lock, self._writing_store():  # the same one-writer rule as sign_in: a phone signed in
+            self._reload()  # next door is removed here, not left behind by a write that started earlier
             was = list(self._sessions)
             self._sessions = [s for s in self._sessions if s.id != session_id]
             if len(self._sessions) == len(was):
