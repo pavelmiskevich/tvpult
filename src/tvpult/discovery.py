@@ -472,15 +472,15 @@ def locate(
         dev_id = casts_by_uuid.get(identify_cast_fn(host) or "")
         if not dev_id or dev_id in found:
             continue
-        # A matching UUID confirmed by ARP says WHO this is — stronger proof than the port it answered
-        # on, so an outdated `port` in the config must not make us reject the real device (#59).
+        # Who this is comes from the UUID plus the MAC ARP saw there — the port a device answered on
+        # proves nothing about identity (#59). Whether the address works is a separate question:
+        # control dials the configured port, so an address is remembered only when that port answers
+        # there (#91), exactly like the ARP-only fallback below. A UUID on another port says "the
+        # config points at a port this device does not use", not "found".
         want_mac = macs_by_id.get(dev_id)
         if want_mac and arp_by_ip.get(host) != want_mac:
             log.warning("%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing")
             continue
-        # #91: identity is proven, but control still dials the configured port — remember the address
-        # as working only when that port answers there, exactly like the ARP-only fallback below.
-        # A UUID on another port says "the config points at a port this device does not use", not "found".
         if port_by_id.get(dev_id) not in open_ports[host]:
             log.warning(
                 "%s answered as %s, but its configured port %s stays closed there — not remembered",
