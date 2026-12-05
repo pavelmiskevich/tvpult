@@ -303,11 +303,10 @@ def test_a_save_that_never_gets_through_leaves_the_store_alone(store, clock, mon
     assert len(a.sessions()) == 1  # the failed sign-in left nothing behind in the list
 
 
-def test_two_instances_never_share_a_temp_file(store, clock):
+def test_two_instances_writing_at_once_keep_every_phone_and_leave_no_temp_file(store, clock):
     # the old shared "sessions.tmp" was overwritten or moved away by the other instance
-    # (WinError 32 / FileNotFoundError / swapped contents); per-write temp names remove that. Which
-    # list survives simultaneous writes is the accepted same-millisecond race — here we require
-    # that no write errors and no temp files stay in the dir
+    # (WinError 32 / FileNotFoundError / swapped contents); per-write temp names remove that. Since #86 a
+    # write also holds the store, so a phone whose sign-in said yes is on disk afterwards — all of them
     a = LanAuth(store, clock=clock, pin="123456")
     b = LanAuth(store, clock=clock, pin="123456")
     errors = []
@@ -327,7 +326,69 @@ def test_two_instances_never_share_a_temp_file(store, clock):
         t.join()
     assert errors == []
     assert not list(store.parent.glob("*.tmp"))
-    assert len(json.loads(store.read_text(encoding="utf-8"))["sessions"]) >= 1
+    disk = json.loads(store.read_text(encoding="utf-8"))["sessions"]
+    assert len(disk) == 8 and {s["label"] for s in disk} == {f"Phone 192.0.2.{20 + i}" for i in range(8)}
+
+
+def test_two_instances_signing_in_at_once_keep_both_phones(store, clock, monkeypatch):
+    """#86: two tvpults over one data dir, two phones signed in at the same moment — both stay signed in.
+
+    Each instance only ever had its own `self._lock`, so nothing stopped the second from writing its list
+    while the first had read the store but not moved its own file over it yet: the write that landed last
+    carried its own stale copy, and the other phone lost its session without a word. The hook moves the
+    second sign-in into exactly that gap instead of waiting for two threads to meet in it.
+    """
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    about_to_write, other_finished = threading.Event(), threading.Event()
+    main = threading.current_thread()
+    real_replace = os.replace
+    tokens = []
+
+    def let_the_other_write_first(src, dst, **kw):
+        if threading.current_thread() is main:  # our instance stands between reading the store and replacing it
+            about_to_write.set()
+            other_finished.wait(0.5)  # the other one writes into this gap on main; a held store makes it wait
+        return real_replace(src, dst, **kw)
+
+    def other_phone():
+        about_to_write.wait(10)
+        tokens.append(b.sign_in("192.0.2.11", "123456", "Phone 2"))
+        other_finished.set()
+
+    monkeypatch.setattr(os, "replace", let_the_other_write_first)
+    phone = threading.Thread(target=other_phone)
+    phone.start()
+    ta = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    phone.join(30)
+
+    assert [s["label"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]] == ["Phone 1", "Phone 2"]
+    again = LanAuth(store, clock=clock, pin="123456")  # what the criterion asks: reopening the store keeps both
+    assert again.valid(ta) and again.valid(tokens[0])
+
+
+def test_a_store_held_by_another_instance_is_never_written_over(store, clock, monkeypatch):
+    """A sign-in that cannot have the store breaks instead of writing a list it never read (#86).
+
+    The other tvpult of this data dir is normally in and out of the store in a few milliseconds; a wedged one
+    holds it forever, and handing a phone a token whose session the disk never sees would be worse than the
+    error the person can retry.
+    """
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    tx = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    good = store.read_bytes()
+    monkeypatch.setattr("tvpult.auth.LOCK_TRIES", 3)  # a stuck holder: wait a moment, not the full 4 seconds
+    with b._writing_store(), pytest.raises(OSError):  # b holds the store, the way the other instance does mid-write
+        b.sign_in("192.0.2.11", "123456", "Phone 2")  # waiting for the store is the end of it: no token, no write
+    assert store.read_bytes() == good  # b wrote nothing over what a had just written
+    assert [s["label"] for s in b.sessions()] == ["Phone 1"]  # and kept no phantom session of its own
+    tb = b.sign_in("192.0.2.11", "123456", "Phone 2")  # the holder let go: the phone signs in on the retry
+    assert a.valid(tx) and b.valid(tb) and a.valid(tb)
+    assert {s["label"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]} == {
+        "Phone 1",
+        "Phone 2",
+    }
 
 
 def test_cookie_helpers():
