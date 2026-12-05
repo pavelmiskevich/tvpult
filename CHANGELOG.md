@@ -41,6 +41,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- Two pages that press **Search** at the same moment no longer get the same id for two different TVs (#87): a
+  search now publishes its list and its id token in one step, so a page is either paired with a TV its own
+  search showed or asked to search again. Before, the list of one search could be handed out under the token of
+  the other, and the page that pressed **Connect** next got the TV nobody there had chosen.
 - A soundbar is only reported as found where it can actually be driven (#91): when its UUID matches at a
   host that does not answer on the port configured for it, the address is not remembered and the log says
   the port stays closed — instead of a device that appears online for a moment and never obeys again.

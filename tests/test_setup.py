@@ -1,5 +1,6 @@
 """#3: first-run setup wizard — writing the config safely, pairing only scanned candidates, the API."""
 
+import sys
 import threading
 import tomllib
 
@@ -307,6 +308,92 @@ def test_a_stale_id_does_not_hold_up_the_current_one(monkeypatch):
     release.set()
     t.join(5)
     assert set(home.tvs) == {"a"}
+
+
+# --- two pages press «Искать» at the same moment (#87) ---------------------------------------------------------
+SEARCH_ROUNDS = 200  # searches per page: the two only collide when they meet inside one search
+HOST_A2 = "192.0.2.53"  # a second TV in page A's list: the list is put together one TV at a time
+HOST_B2 = "192.0.2.54"
+
+
+def _home_where_each_page_finds_its_own_tvs():
+    """A home where every search answers with the TVs of the page that asked — two tabs, two lists."""
+    home = _home([])
+    seen = threading.local()
+    home._find_tvs = lambda subnets: seen.tv  # each search sees its own TVs, as two searches on the LAN do
+    return home, seen
+
+
+def _page_a():
+    return [_tv_a(), _sighting(HOST_A2, "02:00:00:00:55:02")]
+
+
+def _page_b():
+    return [_tv_b(), _sighting(HOST_B2, "02:00:00:00:32:02")]
+
+
+def test_two_pages_searching_at_once_never_share_a_candidate_id(paired):
+    """#87: two tabs search together and find different TVs — one id may never name two of them.
+
+    The searches are repeated because the two threads only collide when they meet inside one search: a list has
+    to be put together while the other search is publishing its own. An id both pages were given would pair one
+    of them to a TV that page never saw.
+    """
+    home, seen = _home_where_each_page_finds_its_own_tvs()
+    given, found = [[], []], [_page_a(), _page_b()]
+
+    def search(which):
+        seen.tv = found[which]
+        for _ in range(SEARCH_ROUNDS):
+            given[which] += [t["cid"] for t in home.setup_scan()]
+
+    switches = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # let the two searches take turns, the way they do on a busy computer
+    try:
+        pages = [threading.Thread(target=search, args=(0,)), threading.Thread(target=search, args=(1,))]
+        for page in pages:
+            page.start()
+        for page in pages:
+            page.join(120)
+    finally:
+        sys.setswitchinterval(switches)
+
+    assert given[0] and given[1] and not set(given[0]) & set(given[1]), "one id for the TVs of two searches"
+    for cid, name, host in ((given[0][-1], "Таб A", HOST_A2), (given[1][-1], "Таб B", HOST_B2)):
+        try:
+            home.setup_pair(cid, name)  # and each page presses «Подключить» with the last id it was given
+        except DeviceError as e:
+            assert e.code == "search_stale", f"another page's list, said as {e.code}"
+        else:
+            assert paired[-1] == (slugify(name), host)  # the TV this page's own search showed it
+
+
+def test_the_search_that_ends_last_owns_the_ids(paired):
+    """The list published last is the one the ids name: the page that searched at the same moment is asked again."""
+    home, seen = _home_where_each_page_finds_its_own_tvs()
+    inside, finish = threading.Event(), threading.Event()
+    slow = []
+
+    def other_page():
+        seen.tv = _page_a()
+        inside.set()
+        finish.wait(5)  # this page is still looking while the other one is already done
+        slow.extend(t["cid"] for t in home.setup_scan())
+
+    page = threading.Thread(target=other_page)
+    page.start()
+    assert inside.wait(5)
+    seen.tv = _page_b()
+    fast = [t["cid"] for t in home.setup_scan()]
+    finish.set()
+    page.join(5)
+
+    for cid in fast:
+        with pytest.raises(DeviceError) as e:
+            home.setup_pair(cid, "Таб B")
+        assert e.value.code == "search_stale"  # the slower search took these ids over when it ended
+    assert home.setup_pair(slow[0], "Таб A")["already"] is False  # its own ids are the living ones now
+    assert [host for _, host in paired] == [HOST_A]  # and only page A's first TV was paired
 
 
 def test_samsung_pair_turns_library_errors_into_device_errors(monkeypatch):
