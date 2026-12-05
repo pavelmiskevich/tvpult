@@ -41,6 +41,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- A TV that answers the search with something other than text in its name or model field is still offered
+  in the setup wizard (#93) — with that field left empty instead of Python's spelling of the value
+  (`['QE55Q70A']`, `None`), which used to land on the card as the TV's name.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from

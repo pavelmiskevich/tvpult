@@ -205,6 +205,14 @@ def model_year(platform_model: str | None) -> int | None:
     return 2000 + int(m.group(1)) if m else None
 
 
+def _text(value: Any) -> str:
+    """A field we only ever show as text: anything but a string means "the device didn't say".
+
+    str() of JSON null, a number or a container put "None", "7" or "['QE55Q70A']" on the wizard's card (#93).
+    """
+    return value if isinstance(value, str) else ""
+
+
 def identify_tv(host: str, http: requests.Session | None = None) -> dict[str, Any] | None:
     """What the Samsung TV at host says about itself (mac, model, name, year, wired), or None."""
     try:
@@ -217,16 +225,15 @@ def identify_tv(host: str, http: requests.Session | None = None) -> dict[str, An
     dev = answer.get("device") if isinstance(answer, dict) else None
     if not isinstance(dev, dict):
         return None
-    wifi_mac = dev.get("wifiMac")
-    mac = normalize_mac(wifi_mac if isinstance(wifi_mac, str) else None)
+    mac = normalize_mac(_text(dev.get("wifiMac")))
     if not mac:
         return None
-    model = dev.get("model")
+    # #93: the MAC identifies the TV, so an unusable optional field costs that field, not the whole answer
     return {
         "mac": mac,
-        "model": str(dev.get("modelName", "")),
-        "name": str(dev.get("name", "")),
-        "year": model_year(model if isinstance(model, str) else None),
+        "model": _text(dev.get("modelName")),
+        "name": _text(dev.get("name")),
+        "year": model_year(_text(dev.get("model"))),
         "wired": dev.get("networkType") == "wired",
     }
 
