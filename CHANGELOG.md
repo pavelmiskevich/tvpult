@@ -44,6 +44,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - A soundbar is only reported as found where it can actually be driven (#91): when its UUID matches at a
   host that does not answer on the port configured for it, the address is not remembered and the log says
   the port stays closed — instead of a device that appears online for a moment and never obeys again.
+- A TV that answers the search with something other than text in its name or model field is still offered
+  in the setup wizard (#93) — with that field left empty instead of Python's spelling of the value
+  (`['QE55Q70A']`, `None`), which used to land on the card as the TV's name.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from
