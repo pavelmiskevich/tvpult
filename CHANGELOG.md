@@ -48,6 +48,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - A soundbar is only reported as found where it can actually be driven (#91): when its UUID matches at a
   host that does not answer on the port configured for it, the address is not remembered and the log says
   the port stays closed — instead of a device that appears online for a moment and never obeys again.
+- Typing into the TV's text field is sent once per request (#92): when the text got through but the confirming
+  key did not, and the remote page found the TV at a new address, the repeated request typed the whole string a
+  second time — the field ended up with it twice. A retry of the same request now repeats only the confirm.
 - A TV that answers the search with something other than text in its name or model field is still offered
   in the setup wizard (#93) — with that field left empty instead of Python's spelling of the value
   (`['QE55Q70A']`, `None`), which used to land on the card as the TV's name.
