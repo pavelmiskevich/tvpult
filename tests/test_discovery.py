@@ -715,6 +715,36 @@ def test_locate_arp_only_fallback_requires_the_configured_port():
     assert found == {}
 
 
+def test_locate_uuid_match_needs_the_configured_port_open():
+    # #91: the UUID is our bar and ARP agrees, but 9009 — the port control dials — stays closed and
+    # only 8009 answered. "Found" over a dead control port means a device that never works; the ARP
+    # fallback already refuses this, the UUID branch must too.
+    found = locate(
+        _bar_wanted(9009),
+        [N("192.0.2.0/24")],
+        scan_fn=lambda s, p: [("192.0.2.63", 8009)],
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.normalize_uuid(BAR_UUID),
+        arp_fn=lambda: {"192.0.2.63": normalize_mac(BAR_MAC)},
+    )
+    assert found == {}
+
+
+def test_locate_uuid_match_on_the_configured_port_is_kept():
+    # and when that very port answers, the same answer is our bar at a working address
+    found = locate(
+        _bar_wanted(9009),
+        [N("192.0.2.0/24")],
+        scan_fn=lambda s, p: [("192.0.2.63", 9009)],
+        slow_connect=lambda h, p: False,
+        identify_tv_fn=lambda h: None,
+        identify_cast_fn=lambda h: discovery.normalize_uuid(BAR_UUID),
+        arp_fn=lambda: {"192.0.2.63": normalize_mac(BAR_MAC)},
+    )
+    assert found == {"bar": Found("192.0.2.63", "uuid")}
+
+
 def test_home_wanted_carries_the_soundbar_port(tmp_path):
     cfg = _config()
     cfg.soundbars["bar"] = replace(cfg.soundbars["bar"], port=9009)
