@@ -41,6 +41,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- Typing into the TV's text field is sent once per request (#92): when the text got through but the confirming
+  key did not, and the remote page found the TV at a new address, the repeated request typed the whole string a
+  second time — the field ended up with it twice. A retry of the same request now repeats only the confirm.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from

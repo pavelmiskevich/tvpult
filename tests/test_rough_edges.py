@@ -13,7 +13,7 @@ from tvpult.auth import COOKIE, LanAuth
 from tvpult.config import Config, TvConfig
 from tvpult.devices import DeviceError, Home, SamsungTv
 from tvpult.i18n import use_lang
-from tvpult.server import Listener, Presence, make_handler, serve
+from tvpult.server import ApiError, Listener, Presence, dispatch, make_handler, serve
 
 
 # --- 1. a busy port: one line, not a traceback; no listener left open -------------------------------------------
@@ -295,3 +295,73 @@ def test_a_confirm_that_keeps_failing_raises_after_typing_once():
     with pytest.raises(DeviceError):
         tv.send_text("hi", submit=True)
     assert typed == ["hi"]
+
+
+# --- 10. #92: the retry after a search confirms the text, it does not type it again ------------------------------
+class _MovingHome:
+    """The TV answers here, the confirm fails, a search finds the same TV at another address."""
+
+    def __init__(self, tv):
+        self.tv_ = tv
+        self.moves = 0
+
+    def tv(self, dev_id):
+        return self.tv_
+
+    def relocate(self, force=False):
+        self.moves += 1
+        self.tv_.online = lambda: True  # found: the action is run again, at the new address
+        return {"living": discovery.Found("192.168.1.51", "mac")}
+
+
+def test_a_retry_after_a_search_types_the_text_once():
+    # one HTTP request, two tries: typing got through, both confirms dropped, the handler found the TV
+    # at a new address and ran the action again — from the start, so the field held "hihi" (#92).
+    tv = _tv()
+    tv.online = lambda: False  # the first try: unreachable here, which is what makes the handler search
+    tv._require_online = lambda: None
+    typed = []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            raise ConnectionError("socket dropped")  # the confirm never gets through
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    home = _MovingHome(tv)
+    with pytest.raises(ApiError) as e:
+        dispatch(home, "POST", "/api/tv/living/text", {"text": "hi", "submit": True})
+    assert e.value.status == 409  # the failed confirm is still reported to the page
+    assert home.moves == 1
+    assert typed == ["hi"]  # once, not twice: the second try only repeats the confirm
+
+
+def test_a_new_request_types_again_after_a_failed_confirm():
+    # the progress belongs to one request: the next thing the person sends is typed from scratch,
+    # even the same string — otherwise a field the TV had cleared would stay empty forever.
+    tv = _tv()
+    tv._require_online = lambda: None
+    typed, confirms = [], []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            if len(confirms) < 2:
+                confirms.append(1)
+                raise ConnectionError("socket dropped")
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    with pytest.raises(DeviceError):
+        tv.send_text("hi", submit=True)  # typed once, both confirms dropped
+    assert tv.send_text("hi", submit=True) == 2  # a new request, and this time the confirm gets through
+    assert typed == ["hi", "hi"]
