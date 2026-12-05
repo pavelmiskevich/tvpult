@@ -145,6 +145,60 @@ def test_find_tvs_skips_a_host_with_unexpected_answer_and_keeps_searching():
     assert found[0].mac == normalize_mac(TV_A_MAC) and found[0].confirmed
 
 
+# --- #93: a field of the wrong type must not reach the wizard's card as Python text ---------------
+def test_identify_tv_keeps_a_device_whose_name_is_not_a_string():
+    # the Wi-Fi MAC is real, so this is a TV and it stays in the list; only the two text fields are
+    # containers, which str() turned into "['QE55Q70A']" and "{'room': 'Living'}" on the card
+    http = _WebService(
+        {
+            "192.0.2.1": {
+                "device": {
+                    "wifiMac": TV_A_MAC,
+                    "modelName": ["QE55Q70A"],
+                    "name": {"room": "Living"},
+                    "model": "22_PONTUSM_QTV",
+                }
+            }
+        }
+    )
+    assert discovery.identify_tv("192.0.2.1", http=http) == {
+        "mac": normalize_mac(TV_A_MAC),
+        "model": "",  # an unusable optional field: the default, not a repr of the container
+        "name": "",
+        "year": 2022,
+        "wired": False,
+    }
+
+
+@pytest.mark.parametrize("junk", [None, 7, True, ["x"], {"a": 1}])
+def test_identify_tv_text_fields_accept_only_strings(junk):
+    # "name": null used to read as the word "None" on the card; a number or a flag reads as its digits
+    http = _WebService({"192.0.2.1": {"device": {"wifiMac": TV_A_MAC, "name": junk, "modelName": junk}}})
+    got = discovery.identify_tv("192.0.2.1", http=http)
+    assert got is not None and got["name"] == "" and got["model"] == ""
+
+
+def test_find_tvs_keeps_a_tv_with_an_unusable_name_alongside_a_normal_one():
+    # criterion: the device whose answer fails the type check is skipped field by field, not host by host —
+    # the healthy TV next to it stays listed, and so does the half-broken one, with an empty name
+    http = _WebService(
+        {
+            "192.0.2.1": {"device": {"wifiMac": TV_A_MAC, "name": ["oops"], "modelName": "QE55Q70A"}},
+            "192.0.2.2": {"device": {"wifiMac": TV_B_MAC, "name": "Kitchen TV", "modelName": "QE43Q60A"}},
+        }
+    )
+    found = find_tvs(
+        [N("192.0.2.0/24")],
+        scan_fn=lambda s, p: [("192.0.2.1", 8001), ("192.0.2.2", 8001)],
+        identify_tv_fn=lambda h: discovery.identify_tv(h, http=http),
+        arp_fn=lambda: {"192.0.2.1": normalize_mac(TV_A_MAC), "192.0.2.2": normalize_mac(TV_B_MAC)},
+    )
+    assert [(t.name, t.model, t.confirmed) for t in found] == [
+        ("", "QE55Q70A", True),
+        ("Kitchen TV", "QE43Q60A", True),
+    ]
+
+
 def test_locate_skips_a_cast_host_with_unexpected_answer_and_keeps_searching():
     http = _WebService({"192.0.2.5": [], "192.0.2.6": {"ssdp_udn": BAR_UUID}})
     found = locate(
