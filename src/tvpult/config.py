@@ -13,6 +13,7 @@ import ipaddress
 import os
 import re
 import shutil
+import stat
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -122,9 +123,19 @@ class ConfigError(TvpultError):
 def load_config(path: Path | None = None) -> Config:
     """Read the config; a missing file is an empty config (first run), not an error. ConfigError if it's wrong."""
     path = Path(path) if path else config_file()
-    if not path.exists():
-        return Config()
-    if path.is_dir():
+    try:
+        # #90: the file's own metadata, not exists()/is_dir(). Python 3.12 and 3.13 let PermissionError out of
+        # those two, Python 3.14 answers False for a denied file exactly as for a missing one — and False is
+        # the word for "no config yet", which would open the setup wizard over a file that is only locked.
+        # The metadata itself tells the two cases apart on every version.
+        meta = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return Config()  # nothing to read yet: first run, and the wizard may write the file
+    except OSError as e:
+        # denied, or a path we are not let into: the OS words are the only ones that say why, and a missing
+        # file stays the one case that means first run
+        raise ConfigError(code="config_unreadable", where=str(path), detail=e.strerror or type(e).__name__) from e
+    if stat.S_ISDIR(meta.st_mode):
         # `--config %TEMP%` is the likeliest slip; on Windows a folder reads as "permission denied",
         # so tell it apart from a locked file while we still can.
         raise ConfigError(code="config_not_file", where=str(path)) from None

@@ -52,6 +52,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   hint to give this one a port of its own, which `tvpult shortcut --port` now does. A profile chosen by name
   is not opened on a port that names nothing, rather than show you somebody else's TVs; the shared default
   one still gets its window back, as it did before.
+- Access denied on the config file is a localized error too (#90): the loader asks the file itself instead of
+  trusting `exists()`, which on Python 3.14 answers `False` both for a missing file and for one it may not
+  read. A folder tvpult is not let into no longer opens the setup wizard over a config that is only locked:
+  the OS reason is named — one line on the command line, the remote's error page from the shortcut — instead
+  of a `PermissionError` traceback. A genuinely missing file still means the setup wizard.
 - A soundbar is only reported as found where it can actually be driven (#91): when its UUID matches at a
   host that does not answer on the port configured for it, the address is not remembered and the log says
   the port stays closed — instead of a device that appears online for a moment and never obeys again.
