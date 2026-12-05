@@ -70,6 +70,16 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   reason into `tvpult.log` itself, so it is on disk when the process ends with code 2. Checking the range
   stays ahead of every file operation, so a data folder that will not open never hides that reason behind its
   own error; with no console and no log to write, the exit code is all the start leaves behind.
+- A profile typed as a relative path no longer breaks the shortcut (#88), whether it came from a flag or from
+  `TVPULT_DATA_DIR`/`TVPULT_CONFIG`. The flag case: `tvpult --data-dir "profile data" shortcut` wrote that
+  folder absolute in the launch command but relative as the shortcut's working folder, so the macOS launcher
+  ran `cd 'profile data' || exit 1` from `/` and gave up before Python started, and the Windows .lnk and the
+  Linux menu entry were told to work in a folder that depends on where they were opened from. The environment
+  case: the variable was never written into the command, so the started process read it again — relatively,
+  from the folder the shortcut works in, two levels deep where the config and the log are one level up — or,
+  without the variable inherited, opened the default profile instead. The launch command, the working folder
+  and the icon now name one absolute folder; a profile nobody named is still left unnamed, so a shortcut of
+  the shared default follows it when the user moves it.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from
