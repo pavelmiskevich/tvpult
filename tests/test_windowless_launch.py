@@ -12,6 +12,7 @@ import pytest
 
 from tvpult import cli, discovery, server
 from tvpult.auth import LanAuth
+from tvpult.i18n import t
 
 
 class _ExitAtOnce:
@@ -84,3 +85,27 @@ def test_app_lan_with_a_console_still_shows_the_pin(
     out = capsys.readouterr().out
     assert "192.0.2.20" in out and "PIN: 123456" in out  # criterion: the interactive console keeps it
     assert "123456" not in cli.log_file().read_text(encoding="utf-8")  # and the log file never had it
+
+
+def test_windowless_bad_port_reaches_the_log(monkeypatch):
+    """#94: a bad --port without a console must still leave its reason in tvpult.log, with code 2.
+
+    The check ran before _windowless_output() and the log setup, so pythonw died in silence;
+    it may only move after them — starting the server or opening the browser stays forbidden.
+    """
+    monkeypatch.setattr(sys, "stdout", None, raising=False)  # what pythonw gives: no console at all
+    monkeypatch.setattr(sys, "stderr", None, raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError("a test tried to start the server or open the browser")
+
+    monkeypatch.setattr(server, "serve", boom)
+    monkeypatch.setattr(cli, "_open_remote", boom)
+    try:
+        assert cli.main(["--no-browser", "app", "--port", "99999"]) == 2
+        journal_stream = sys.stdout  # _windowless_output() turned print into the journal
+    finally:
+        _let_go_of_the_log()
+    journal = cli.log_file().read_text(encoding="utf-8")
+    journal_stream.close()
+    assert t("cli.bad_port", port=99999) in journal
