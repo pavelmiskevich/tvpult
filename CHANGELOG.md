@@ -41,6 +41,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- A data folder typed as a relative path no longer breaks the shortcut (#88):
+  `tvpult --data-dir "profile data" shortcut` wrote that folder absolute in the launch command but relative as
+  the shortcut's working folder, so the macOS launcher ran `cd 'profile data' || exit 1` from `/` and gave up
+  before Python started; the Windows .lnk and the Linux menu entry were told to work in a folder that depends on
+  where they were opened from. The one absolute path now covers the command, the working folder and the icon.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from

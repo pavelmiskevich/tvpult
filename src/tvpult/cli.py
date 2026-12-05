@@ -296,25 +296,30 @@ def _make_shortcut(
     platform = platform or sys.platform
     target, base = shortcut_target(platform=platform)
     tokens = shortcut_arguments(base, config, data_dir, lan)
+    # #88: one absolute data folder for the whole shortcut. shortcut_arguments() absolutises the launch
+    # argument, and the working folder has to be the same absolute path: a .lnk, a .desktop entry or a
+    # Finder bundle says nothing about where it starts, and the mac launcher's `cd … || exit 1` gave up
+    # on a relative folder before Python was ever reached.
+    data = Path(_launch_path(data_dir or paths.data_dir()))
     try:
         if platform == "darwin":
             app = shortcuts.make_mac_app(
-                target, tokens, shortcut_name(), _version(), paths.data_dir(), Path.home() / "Applications"
+                target, tokens, shortcut_name(), _version(), data, Path.home() / "Applications"
             )
             return [str(app)]
         if platform != "win32":
             apps, desktop = shortcuts.linux_dirs()
             made = shortcuts.make_linux_shortcut(
-                target, tokens, shortcut_name(), t("shortcut.description"), paths.data_dir(), apps, desktop
+                target, tokens, shortcut_name(), t("shortcut.description"), data, apps, desktop
             )
             return [str(p) for p in made]
     except OSError as e:
         raise DeviceError(code="shortcut", detail=str(e)) from e
-    icon = paths.data_dir() / "tvpult.ico"
+    icon = data / "tvpult.ico"
     write_icon(icon)
     # the .lnk stores one argument string, parsed like a Windows command line: quote each path as such
     arguments = subprocess.list2cmdline(tokens)
-    script = shortcut_script(target, arguments, paths.data_dir(), icon)
+    script = shortcut_script(target, arguments, data, icon)
     # -EncodedCommand (UTF-16LE base64): the Cyrillic name survives; a plain -Command argument
     # turned it into '?', which Windows refuses in file names.
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")

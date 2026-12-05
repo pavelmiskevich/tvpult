@@ -12,12 +12,19 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from tvpult import cli, shortcuts
+from tvpult import cli, config, shortcuts
 from tvpult.i18n import use_lang
 
 
 def _entry(text: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def _entry_file(path: Path) -> dict[str, str]:
+    """The .desktop file the way its reader sees it: the Exec key and the Desktop Entry value each double a
+    backslash, which only a path on this host has — on Linux both layers leave the path exactly as written.
+    """
+    return _entry(path.read_text(encoding="utf-8").replace("\\\\", "\\").replace("\\\\", "\\"))
 
 
 def test_desktop_entry_runs_this_python_without_a_terminal():
@@ -277,3 +284,57 @@ def test_make_shortcut_ignores_paths_that_were_not_given(home_dir):
     made = cli._make_shortcut(platform="linux")  # no --config/--data-dir: the shortcut keeps the default profile
     exec_ = _entry(Path(made[0]).read_text(encoding="utf-8"))["Exec"]
     assert exec_.endswith(" -m tvpult app") and "--config" not in exec_ and "--data-dir" not in exec_
+
+
+# --- #88: a --data-dir typed as a relative path is absolute everywhere in the shortcut --------------------------
+@pytest.fixture
+def relative_profile(tmp_path, monkeypatch):
+    """What `tvpult --data-dir "profile data" shortcut` leaves: the folder as the user typed it, in the cwd."""
+    use_lang("en")
+    workspace = tmp_path / "workspace"
+    (workspace / "profile data").mkdir(parents=True)
+    monkeypatch.chdir(workspace)
+    config.use_paths(None, "profile data")  # main() does the same with that flag
+    return "profile data"
+
+
+def test_make_shortcut_on_linux_starts_in_an_absolute_folder(home_dir, relative_profile):
+    (home_dir / "Desktop").mkdir()
+    made = cli._make_shortcut(platform="linux", data_dir=relative_profile)
+    absolute = str(Path.cwd() / relative_profile)
+    entry = _entry_file(Path(made[0]))
+    assert entry["Path"] == absolute  # not "profile data": a launcher from the menu has no working directory
+    assert entry["Icon"] == str(Path(absolute) / "tvpult.png")  # the icon next to it, in the same folder
+    assert entry["Exec"].endswith(f'--data-dir "{absolute}" app')  # one and the same folder in both lines
+    assert f'--data-dir "{relative_profile}"' not in entry["Exec"]
+
+
+def test_make_shortcut_on_mac_cd_s_into_an_absolute_folder(home_dir, relative_profile):
+    cli._make_shortcut(platform="darwin", data_dir=relative_profile)
+    script = (home_dir / "Applications/TV Remote.app/Contents/MacOS/tvpult").read_text(encoding="utf-8")
+    absolute = str(Path.cwd() / relative_profile)
+    # Finder starts the bundle from "/", so `cd 'profile data' || exit 1` stopped the launch before Python
+    assert script.splitlines()[1] == f"cd '{absolute}' || exit 1"
+    assert f"cd '{relative_profile}'" not in script
+    assert f"--data-dir '{absolute}'" in script  # the command it execs names the same folder
+
+
+def test_make_shortcut_on_windows_works_in_an_absolute_folder(monkeypatch, relative_profile):
+    seen = {}
+
+    def capture(target, arguments, workdir, icon):
+        seen.update(arguments=arguments, workdir=workdir, icon=icon)
+        return ""
+
+    class Done(Exception):
+        pass
+
+    monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
+    monkeypatch.setattr(cli, "shortcut_script", capture)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Done()))
+    with pytest.raises(Done):  # the .lnk itself is PowerShell's job
+        cli._make_shortcut(platform="win32", data_dir=relative_profile)
+    absolute = Path.cwd() / relative_profile
+    assert seen["workdir"] == absolute  # $s.WorkingDirectory, opened from any shortcut location
+    assert seen["icon"] == absolute / "tvpult.ico"
+    assert f'--data-dir "{absolute}"' in seen["arguments"]
