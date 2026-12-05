@@ -64,6 +64,7 @@ def test_app_lan_on_a_running_remote_without_lan_says_so(monkeypatch, capsys, ha
     opened = []
     monkeypatch.setattr(cli, "_our_server_running", lambda port: True)
     monkeypatch.setattr(cli, "_running_with_lan", lambda port: has_lan)
+    monkeypatch.setattr(cli, "_running_profile", lambda port: None)  # #89 asks who holds the port first
     monkeypatch.setattr(cli, "_open_remote", opened.append)
     use_lang("en")
     try:

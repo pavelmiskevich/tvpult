@@ -134,7 +134,9 @@ def test_a_folder_that_cant_be_written_is_one_error(home_dir):
 def test_cli_prints_every_place_and_a_hint(monkeypatch, capsys, platform, hint):
     use_lang("en")
     monkeypatch.setattr(
-        cli, "_make_shortcut", lambda lan=False, config=None, data_dir=None: ["/a/tvpult.desktop", "/b/tvpult.desktop"]
+        cli,
+        "_make_shortcut",
+        lambda lan=False, config=None, data_dir=None, port=None: ["/a/tvpult.desktop", "/b/tvpult.desktop"],
     )
     monkeypatch.setattr(sys, "platform", platform)
     assert cli.main(["shortcut"]) == 0
@@ -277,3 +279,31 @@ def test_make_shortcut_ignores_paths_that_were_not_given(home_dir):
     made = cli._make_shortcut(platform="linux")  # no --config/--data-dir: the shortcut keeps the default profile
     exec_ = _entry(Path(made[0]).read_text(encoding="utf-8"))["Exec"]
     assert exec_.endswith(" -m tvpult app") and "--config" not in exec_ and "--data-dir" not in exec_
+
+
+# --- #89: the shortcut of a second profile starts the remote on a port of its own ---------------------------
+def test_shortcut_arguments_put_the_port_after_the_command():
+    # --port belongs to `app`, like --lan, so it comes after it; --config/--data-dir stay before, as in a shell
+    assert cli.shortcut_arguments(lan=True, port=8834) == ["-m", "tvpult", "app", "--port", "8834", "--lan"]
+
+
+def test_a_shortcut_without_a_port_keeps_the_default_one():
+    assert "--port" not in " ".join(cli.shortcut_arguments(lan=True))
+
+
+def test_make_shortcut_on_linux_starts_the_remote_on_its_own_port(home_dir):
+    use_lang("en")
+    (home_dir / "Desktop").mkdir()
+    made = cli._make_shortcut(platform="linux", port=8834)
+    assert _entry(Path(made[0]).read_text(encoding="utf-8"))["Exec"].endswith("app --port 8834")
+
+
+def test_a_port_out_of_range_is_refused_before_the_shortcut_is_written(monkeypatch, capsys):
+    use_lang("en")
+
+    def no_write(*a, **k):
+        raise AssertionError("a test tried to write a shortcut for a port that cannot be listened on")
+
+    monkeypatch.setattr(cli, "_make_shortcut", no_write)
+    assert cli.main(["shortcut", "--port", "0"]) == 2
+    assert "between 1 and 65535" in capsys.readouterr().err

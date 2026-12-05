@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from tvpult import config
 from tvpult.auth import (
     COOKIE,
     LOCK_SECONDS,
@@ -409,6 +410,16 @@ def test_lan_never_shows_the_pin(lan):
     assert _call(base + "/api/lan")[0] == 404
     assert _call(base + "/api/lan/pin", {}, X)[0] == 404
     assert _call(base + "/api/lan/revoke", {"id": "x"}, X)[0] == 404
+
+
+# --- #89: which settings file the running remote reads, for the CLI that opens a second profile -------------
+def test_the_running_remote_names_the_settings_file_it_reads(local):
+    status, body, _ = _call(local[0] + "/api/profile")
+    assert (status, body) == (200, {"config": str(config.config_file())})
+
+
+def test_another_computer_never_sees_which_settings_are_open(lan):
+    assert _call(lan[0] + "/api/profile")[0] == 404
 
 
 def test_lan_sign_in_flow(lan):

@@ -414,6 +414,12 @@ def make_handler(
                     return
                 self._json(HTTPStatus.OK, self._lan_info())
                 return
+            if path == "/api/profile":  # which settings are open: this computer only (#89)
+                if role != "local":
+                    self._err(HTTPStatus.NOT_FOUND, "not_found")
+                    return
+                self._json(HTTPStatus.OK, {"config": str(config_file())})
+                return
             if not self._signed_in():
                 return
             self._handle("GET", path, {})
