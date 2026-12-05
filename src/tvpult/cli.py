@@ -181,6 +181,32 @@ def _running_with_lan(port: int) -> bool:
         return False
 
 
+def _running_profile(port: int) -> str | None:
+    """The settings file the tvpult already running on this port reads, or None when it does not say (#89)."""
+    import requests
+
+    s = requests.Session()
+    s.trust_env = False
+    try:
+        r = s.get(f"http://127.0.0.1:{port}/api/profile", timeout=2)
+        value = r.json().get("config") if r.ok else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def _same_profile(running: str | None, ours: Path) -> bool:
+    """Does the remote on the port read the settings file we were given?
+
+    The same file is often spelled two ways — typed relative today, absolute tomorrow — so both sides are
+    compared as absolute paths, and on Windows without regard to case (#89). When the running remote says
+    nothing (an older version), that is no reason to refuse the window: it opens as it always did.
+    """
+    if not running:
+        return True
+    return os.path.normcase(os.path.abspath(running)) == os.path.normcase(os.path.abspath(str(ours)))
+
+
 _MAC_BROWSERS = [
     "Google Chrome.app/Contents/MacOS/Google Chrome",
     "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -258,13 +284,18 @@ def _launch_path(value: str | Path) -> str:
 
 
 def shortcut_arguments(
-    base: str = "-m tvpult app", config: str | Path | None = None, data_dir: str | Path | None = None, lan: bool = False
+    base: str = "-m tvpult app",
+    config: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    lan: bool = False,
+    port: int | None = None,
 ) -> list[str]:
     """The shortcut's launch tokens: `-m tvpult app` plus any paths the user passed explicitly.
 
     `--config`/`--data-dir` are tvpult's global options, so they go before the `app` subcommand (as on the
-    command line); `--lan` belongs to `app` and comes after. Paths are stored absolute so the shortcut opens
-    the same profile from wherever it is started. With no paths given the command is just `base`.
+    command line); `--lan` and `--port` belong to `app` and come after. Paths are stored absolute so the
+    shortcut opens the same profile from wherever it is started. With no paths given the command is just
+    `base`.
     """
     tokens = base.split()
     command = tokens.pop()  # "app"; the global options have to come before it
@@ -273,13 +304,19 @@ def shortcut_arguments(
     if data_dir:
         tokens += ["--data-dir", _launch_path(data_dir)]
     tokens.append(command)
+    if port is not None:  # #89: a second profile needs a port of its own — the default one is the first's
+        tokens += ["--port", str(port)]
     if lan:
         tokens.append("--lan")
     return tokens
 
 
 def _make_shortcut(
-    lan: bool = False, platform: str | None = None, config: str | Path | None = None, data_dir: str | Path | None = None
+    lan: bool = False,
+    platform: str | None = None,
+    config: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    port: int | None = None,
 ) -> list[str]:
     """Create the shortcut ("TV Remote" / «Пульт ТВ», by the system language); returns where it went.
 
@@ -289,13 +326,15 @@ def _make_shortcut(
     lan: the shortcut also opens the remote to phones on the home network (PIN sign-in).
     config/data_dir: the paths the command was given (if any); the shortcut keeps them, so it opens
     that profile rather than the default one.
+    port: the port the shortcut starts the remote on (#89); a second profile needs one of its own,
+    because the first remote already holds the default port.
     """
     from . import shortcuts
     from .icon import write_icon
 
     platform = platform or sys.platform
     target, base = shortcut_target(platform=platform)
-    tokens = shortcut_arguments(base, config, data_dir, lan)
+    tokens = shortcut_arguments(base, config, data_dir, lan, port)
     try:
         if platform == "darwin":
             app = shortcuts.make_mac_app(
@@ -403,12 +442,14 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--lan", action="store_true", help=t("cli.cmd.lan"))
     s = sub.add_parser("shortcut", help=t("cli.cmd.shortcut", name=shortcut_name()))
     s.add_argument("--lan", action="store_true", help=t("cli.cmd.shortcut_lan"))
+    s.add_argument("--port", type=int, default=None, help=t("cli.cmd.shortcut_port"))
     sub.add_parser("init", help=t("cli.cmd.init"))
     sub.add_parser("paths", help=t("cli.cmd.paths"))
 
     a = p.parse_args(argv)
-    if a.cmd in ("serve", "app") and not 1 <= a.port <= 65535:
+    if a.cmd in ("serve", "app", "shortcut") and a.port is not None and not 1 <= a.port <= 65535:
         # before the "already running?" check, the browser and the bind: a bad port is one line, no traceback
+        # (`shortcut` too: a port out of range would be written into the shortcut and break it later)
         print(t("cli.bad_port", port=a.port), file=sys.stderr)
         return 2
     paths.use_paths(a.config, a.data_dir)
@@ -439,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "shortcut":
         try:
-            for path in _make_shortcut(lan=a.lan, config=a.config, data_dir=a.data_dir):
+            for path in _make_shortcut(lan=a.lan, config=a.config, data_dir=a.data_dir, port=a.port):
                 print(t("cli.shortcut_made"), path)
             if sys.platform == "darwin":
                 print(t("cli.shortcut_mac_hint"))
@@ -461,6 +502,13 @@ def main(argv: list[str] | None = None) -> int:
             print(t("cli.init.exists", path=paths.config_file()))
         return 0
     if a.cmd == "app" and _our_server_running(a.port):
+        held = _running_profile(a.port)  # #89: whose remote is it — the same profile may be opened again
+        if not _same_profile(held, paths.config_file()):
+            # the shortcut of a second profile: showing the first one's devices would be the worse mistake,
+            # and from a shortcut there is no console to read, so the file names go into the log too
+            logging.warning("port %s is held by %s, this start asked for %s", a.port, held, paths.config_file())
+            print(t("cli.app_running_other_profile", port=a.port, path=held), file=sys.stderr)
+            return 1
         if a.lan and not _running_with_lan(a.port):  # asked for phones, but the running one has no LAN listener
             print(t("cli.app_running_no_lan"), file=sys.stderr)
             logging.warning("already running without --lan; this start asked for it")

@@ -41,6 +41,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- The shortcut of a second profile no longer shows the TVs of the first one (#89): when the port is already
+  taken, the running remote says which `devices.toml` it reads, and the same profile simply gets its window
+  back. A different profile is named instead — the file that holds the port, in the console and in the log file
+  — together with a hint to give this one a port of its own, which `tvpult shortcut --port` now does.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from
