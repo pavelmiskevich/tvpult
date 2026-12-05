@@ -41,6 +41,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The setup wizard can no longer connect a different TV after a second search (#53): a candidate id belongs to
   the search that handed it out, so an id an older page still holds is refused with a message asking to search
   again instead of connecting whichever TV now happens to hold that place in the list.
+- Access denied at the config path's metadata is a localized error too (#90): when the OS denies even
+  `exists()`/`is_dir()` (e.g. an unreadable parent folder), tvpult reports the file as unreadable with the OS
+  reason — a one-line message on the command line, the remote's error page from the shortcut — instead of a
+  `PermissionError` traceback; a genuinely missing file still means the setup wizard.
 
 ### Security
 - PIN sign-in (`--lan`) has an overall limit that actually stops guessing (#31): 20 wrong PINs within an hour from

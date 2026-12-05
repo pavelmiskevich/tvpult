@@ -122,12 +122,18 @@ class ConfigError(TvpultError):
 def load_config(path: Path | None = None) -> Config:
     """Read the config; a missing file is an empty config (first run), not an error. ConfigError if it's wrong."""
     path = Path(path) if path else config_file()
-    if not path.exists():
-        return Config()
-    if path.is_dir():
-        # `--config %TEMP%` is the likeliest slip; on Windows a folder reads as "permission denied",
-        # so tell it apart from a locked file while we still can.
-        raise ConfigError(code="config_not_file", where=str(path)) from None
+    try:
+        if not path.exists():
+            return Config()
+        if path.is_dir():
+            # `--config %TEMP%` is the likeliest slip; on Windows a folder reads as "permission denied",
+            # so tell it apart from a locked file while we still can.
+            raise ConfigError(code="config_not_file", where=str(path)) from None
+    except OSError as e:
+        # #90: the OS can deny the metadata check itself (an unreadable parent folder) —
+        # exists()/is_dir() raise instead of answering; same localized error as a denied read,
+        # and "file missing means the wizard" stays reserved for a real ENOENT.
+        raise ConfigError(code="config_unreadable", where=str(path), detail=e.strerror or type(e).__name__) from e
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:

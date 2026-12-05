@@ -2,6 +2,8 @@
 
 The handler in cli.py already prints a ConfigError and returns 1 (or keeps the shortcut's page up);
 what load_config must do is not let an OSError escape. A missing file still means the setup wizard.
+#90 widened that promise: the OS may deny the metadata check itself (exists(), is_dir()) —
+that denial is the same localized ConfigError, never a PermissionError traceback.
 """
 
 from pathlib import Path
@@ -39,6 +41,76 @@ def test_a_denied_read_keeps_the_os_reason(tmp_path, monkeypatch):
     assert e.value.code == "config_unreadable"
     assert e.value.params["where"] == str(p)
     assert e.value.params["detail"] == "denied"
+
+
+# --- #90: the OS may deny the metadata check itself, before any read ----------------------------------------
+def test_a_denied_metadata_check_becomes_a_config_error(tmp_path, monkeypatch):
+    # e.g. an unreadable parent folder: 3.12 lets PermissionError out of exists(), and load_config let it escape
+    p = tmp_path / "private" / "devices.toml"
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert e.value.code == "config_unreadable"
+    assert e.value.params["where"] == str(p)
+    assert e.value.params["detail"] == "denied"
+
+
+def test_a_denied_folder_check_becomes_a_config_error(tmp_path, monkeypatch):
+    # exists() may pass while is_dir() is the one the OS denies (Windows ACLs differ per operation)
+    p = tmp_path / "devices.toml"
+    p.write_text('[tv.a]\nname = "A"\n', encoding="utf-8")
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "is_dir", denied)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert e.value.code == "config_unreadable"
+    assert e.value.params["detail"] == "denied"
+
+
+def test_cli_status_with_a_denied_check_exits_one_without_a_traceback(tmp_path, monkeypatch, capsys):
+    from tvpult.cli import main
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    use_lang("en")
+    assert main(["status"]) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "PermissionError" not in err
+    assert "denied" in err  # the OS reason rides along in the localized line
+
+
+def test_app_mode_with_a_denied_check_starts_anyway(monkeypatch, tmp_path):
+    from tvpult import cli, server
+
+    started = {}
+    monkeypatch.setattr(cli, "_our_server_running", lambda port: False)
+    monkeypatch.setattr(server, "serve", lambda home, *a, **k: started.setdefault("home", home))
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    denied_path = str(tmp_path / "secret" / "devices.toml")
+    try:
+        assert cli.main(["--no-browser", "--config", denied_path, "app", "--port", "8797"]) == 0
+    finally:
+        import logging
+
+        for h in [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]:
+            logging.getLogger().removeHandler(h)
+            h.close()
+    home = started["home"]
+    assert home.config_error is not None and home.config_error.code == "config_unreadable"
+    assert not home.setup_needed  # the wizard would overwrite a file we failed to see
 
 
 def test_a_missing_file_still_means_the_wizard(capsys):
