@@ -181,6 +181,69 @@ def _running_with_lan(port: int) -> bool:
         return False
 
 
+_PROFILE_KEYS = ("config", "data_dir")  # the two places a profile is made of (#89)
+
+
+def _running_profile(port: int) -> dict[str, str] | None:
+    """What the tvpult already on this port works with, or None when it does not say (#89).
+
+    The answer is two full paths, named by the process that opened them: only its working folder knows
+    which file a name without a folder means. Half an answer is no answer, one place can match by chance.
+    """
+    import requests
+
+    s = requests.Session()
+    s.trust_env = False
+    try:
+        r = s.get(f"http://127.0.0.1:{port}/api/profile", timeout=2)
+        value = r.json() if r.ok else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    named = {k: v for k, v in value.items() if k in _PROFILE_KEYS and isinstance(v, str) and v}
+    return named if len(named) == len(_PROFILE_KEYS) else None
+
+
+def _our_profile() -> dict[str, Path]:
+    """The two places this start was told to work with, as it was told (#89)."""
+    return {"config": paths.config_file(), "data_dir": paths.data_dir()}
+
+
+def _same_place(running: str | None, ours: Path) -> bool:
+    """The same file named by two processes: the other one's answer is taken as it stands, ours is
+    spelled out here, where our own working folder is known; on Windows letter case is no difference."""
+    if not running or not os.path.isabs(running):
+        return False
+    return os.path.normcase(running) == os.path.normcase(str(ours.resolve()))
+
+
+def _same_profile(running: dict[str, str] | None, ours: dict[str, Path]) -> bool:
+    """Does the remote on the port work with the very places we were given?
+
+    Both of them count (#89): two profiles often share one devices.toml and keep their tokens, sessions
+    and log in a folder of their own. And nothing named is nothing confirmed — when the remote says
+    nothing, or names a place without its folder, no window of it is ours to open.
+    """
+    if not running:
+        return False
+    return all(_same_place(running.get(key), ours[key]) for key in _PROFILE_KEYS)
+
+
+def _names_a_profile(running: dict[str, str] | None) -> bool:
+    """Did the remote name both places with full paths? Only such an answer can be shown as the holder."""
+    return bool(running) and all(os.path.isabs(running.get(key) or "") for key in _PROFILE_KEYS)
+
+
+def _chosen_profile(a) -> bool:
+    """Was this start told which profile to work with? A flag or the environment both say yes (#89).
+
+    Only such a start has a profile to confirm: the plain one works with the folder everyone shares, and
+    a remote of an older version that answers nothing is then its own remote, not somebody else's.
+    """
+    return bool(a.config or a.data_dir or os.environ.get("TVPULT_CONFIG") or os.environ.get("TVPULT_DATA_DIR"))
+
+
 _MAC_BROWSERS = [
     "Google Chrome.app/Contents/MacOS/Google Chrome",
     "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -258,13 +321,18 @@ def _launch_path(value: str | Path) -> str:
 
 
 def shortcut_arguments(
-    base: str = "-m tvpult app", config: str | Path | None = None, data_dir: str | Path | None = None, lan: bool = False
+    base: str = "-m tvpult app",
+    config: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    lan: bool = False,
+    port: int | None = None,
 ) -> list[str]:
     """The shortcut's launch tokens: `-m tvpult app` plus any paths the user passed explicitly.
 
     `--config`/`--data-dir` are tvpult's global options, so they go before the `app` subcommand (as on the
-    command line); `--lan` belongs to `app` and comes after. Paths are stored absolute so the shortcut opens
-    the same profile from wherever it is started. With no paths given the command is just `base`.
+    command line); `--lan` and `--port` belong to `app` and come after. Paths are stored absolute so the
+    shortcut opens the same profile from wherever it is started. With no paths given the command is just
+    `base`.
     """
     tokens = base.split()
     command = tokens.pop()  # "app"; the global options have to come before it
@@ -273,13 +341,19 @@ def shortcut_arguments(
     if data_dir:
         tokens += ["--data-dir", _launch_path(data_dir)]
     tokens.append(command)
+    if port is not None:  # #89: a second profile needs a port of its own — the default one is the first's
+        tokens += ["--port", str(port)]
     if lan:
         tokens.append("--lan")
     return tokens
 
 
 def _make_shortcut(
-    lan: bool = False, platform: str | None = None, config: str | Path | None = None, data_dir: str | Path | None = None
+    lan: bool = False,
+    platform: str | None = None,
+    config: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    port: int | None = None,
 ) -> list[str]:
     """Create the shortcut ("TV Remote" / «Пульт ТВ», by the system language); returns where it went.
 
@@ -289,13 +363,15 @@ def _make_shortcut(
     lan: the shortcut also opens the remote to phones on the home network (PIN sign-in).
     config/data_dir: the paths the command was given (if any); the shortcut keeps them, so it opens
     that profile rather than the default one.
+    port: the port the shortcut starts the remote on (#89); a second profile needs one of its own,
+    because the first remote already holds the default port.
     """
     from . import shortcuts
     from .icon import write_icon
 
     platform = platform or sys.platform
     target, base = shortcut_target(platform=platform)
-    tokens = shortcut_arguments(base, config, data_dir, lan)
+    tokens = shortcut_arguments(base, config, data_dir, lan, port)
     try:
         if platform == "darwin":
             app = shortcuts.make_mac_app(
@@ -403,12 +479,14 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--lan", action="store_true", help=t("cli.cmd.lan"))
     s = sub.add_parser("shortcut", help=t("cli.cmd.shortcut", name=shortcut_name()))
     s.add_argument("--lan", action="store_true", help=t("cli.cmd.shortcut_lan"))
+    s.add_argument("--port", type=int, default=None, help=t("cli.cmd.shortcut_port"))
     sub.add_parser("init", help=t("cli.cmd.init"))
     sub.add_parser("paths", help=t("cli.cmd.paths"))
 
     a = p.parse_args(argv)
-    if a.cmd in ("serve", "app") and not 1 <= a.port <= 65535:
+    if a.cmd in ("serve", "app", "shortcut") and a.port is not None and not 1 <= a.port <= 65535:
         # before the "already running?" check, the browser and the bind: a bad port is one line, no traceback
+        # (`shortcut` too: a port out of range would be written into the shortcut and break it later)
         print(t("cli.bad_port", port=a.port), file=sys.stderr)
         return 2
     paths.use_paths(a.config, a.data_dir)
@@ -439,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "shortcut":
         try:
-            for path in _make_shortcut(lan=a.lan, config=a.config, data_dir=a.data_dir):
+            for path in _make_shortcut(lan=a.lan, config=a.config, data_dir=a.data_dir, port=a.port):
                 print(t("cli.shortcut_made"), path)
             if sys.platform == "darwin":
                 print(t("cli.shortcut_mac_hint"))
@@ -461,6 +539,43 @@ def main(argv: list[str] | None = None) -> int:
             print(t("cli.init.exists", path=paths.config_file()))
         return 0
     if a.cmd == "app" and _our_server_running(a.port):
+        held, ours = _running_profile(a.port), _our_profile()  # #89: whose remote is it — ours may be opened again
+        # from a shortcut nobody reads the console, so both sides of the answer go into the log file as well
+        if _names_a_profile(held):
+            if not _same_profile(held, ours):
+                # another profile's devices are not ours to show: name the places that hold the port instead
+                logging.warning(
+                    "port %s is held by another profile (settings %s, data %s), this start asked for %s, %s",
+                    a.port,
+                    held["config"],
+                    held["data_dir"],
+                    ours["config"],
+                    ours["data_dir"],
+                )
+                print(
+                    t("cli.app_running_other_profile", port=a.port, config=held["config"], data=held["data_dir"]),
+                    file=sys.stderr,
+                )
+                return 1
+            logging.info(
+                "port %s is held by this same profile (settings %s, data %s)",
+                a.port,
+                ours["config"],
+                ours["data_dir"],
+            )
+        elif _chosen_profile(a):  # a profile was asked for by name, and a silent port cannot confirm one (#89)
+            logging.warning(
+                "port %s is held by a remote that names no profile, this start asked for %s, %s",
+                a.port,
+                ours["config"],
+                ours["data_dir"],
+            )
+            print(t("cli.app_running_unknown_profile", port=a.port, config=ours["config"]), file=sys.stderr)
+            return 1
+        else:
+            # nothing was asked for and nothing is named: our own remote of an older version, most likely, so
+            # its window opens as it always did — with the port's silence left in the log for whoever looks
+            logging.warning("port %s answers without naming its profile; opening it as the default remote", a.port)
         if a.lan and not _running_with_lan(a.port):  # asked for phones, but the running one has no LAN listener
             print(t("cli.app_running_no_lan"), file=sys.stderr)
             logging.warning("already running without --lan; this start asked for it")

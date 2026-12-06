@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from tvpult import config
 from tvpult.auth import (
     COOKIE,
     LOCK_SECONDS,
@@ -409,6 +410,31 @@ def test_lan_never_shows_the_pin(lan):
     assert _call(base + "/api/lan")[0] == 404
     assert _call(base + "/api/lan/pin", {}, X)[0] == 404
     assert _call(base + "/api/lan/revoke", {"id": "x"}, X)[0] == 404
+
+
+# --- #89: what the running remote works with, for a CLI that asks before opening a second profile ----------------
+def test_the_running_remote_names_both_its_places_in_full(local):
+    status, body, _ = _call(local[0] + "/api/profile")
+    assert status == 200
+    assert body == {"config": str(config.config_file().resolve()), "data_dir": str(config.data_dir().resolve())}
+
+
+def test_a_setting_named_without_its_folder_is_answered_with_one(local, monkeypatch, tmp_path):
+    # "devices.toml" means a different file in every working folder, and the one that opened it is the
+    # remote being asked, not the process asking (#89 review)
+    from pathlib import Path
+
+    here = tmp_path / "ann"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    config.use_paths(config_file="devices.toml")
+    status, body, _ = _call(local[0] + "/api/profile")
+    assert status == 200 and os.path.isabs(body["config"])
+    assert Path(body["config"]) == here / "devices.toml"
+
+
+def test_another_computer_never_sees_which_settings_are_open(lan):
+    assert _call(lan[0] + "/api/profile")[0] == 404
 
 
 def test_lan_sign_in_flow(lan):

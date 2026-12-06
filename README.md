@@ -55,7 +55,9 @@ order. No files to edit. (Without the shortcut: `tvpult serve` and open http://1
 
 Your files live in your user folder, not next to the code: `tvpult paths` shows where
 (Windows: `%LOCALAPPDATA%\tvpult`; Linux: `~/.config/tvpult` and `~/.local/share/tvpult`).
-`--config` / `--data-dir` or `TVPULT_CONFIG` / `TVPULT_DATA_DIR` override that.
+`--config` / `--data-dir` or `TVPULT_CONFIG` / `TVPULT_DATA_DIR` override that. Two profiles open at once need
+two ports: `tvpult --config work\devices.toml shortcut --port 8766` makes a shortcut that starts beside the
+first one instead of asking it to show someone else's TVs.
 The command line can do the same: `tvpult find --all` lists every TV, `tvpult init` starts a config by hand.
 
 **English and Russian.** The page follows the browser's language; **⚙ → Language** switches it (remembered
