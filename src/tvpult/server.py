@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from .auth import LanAuth, SignInError, cookie_token, device_label, set_cookie
 from .catalog import UnknownKey, app_names
 from .config import APP_ALIAS, MAX_QUICK_APPS, SECTIONS, clean_name, config_file
-from .devices import CANDIDATE_ID, DeviceError, Home
+from .devices import CANDIDATE_ID, DeviceError, Home, TextProgress
 from .errors import TvpultError
 from .i18n import page_strings, t
 
@@ -101,12 +101,13 @@ def dispatch(home: Home, method: str, path: str, body: dict[str, Any]) -> Any:
         soon(dev_id)  # someone wants this device: if it's missing, no backing off
     if (forget := getattr(home, "forget_status", None)) is not None:
         forget(dev_id)  # the page asks for the status right after an action: show its effect, not a snapshot
+    progress = TextProgress()  # #92: how far this one request got — its two tries share it, nobody else does
     try:
-        return _act(home, kind, dev_id, action, body)
+        return _act(home, kind, dev_id, action, body, progress)
     except DeviceError as first:
         if _found_elsewhere(home, kind, dev_id, action):
             try:
-                return _act(home, kind, dev_id, action, body)
+                return _act(home, kind, dev_id, action, body, progress)
             except DeviceError as e:
                 raise ApiError.from_error(HTTPStatus.CONFLICT, e) from e
         raise ApiError.from_error(HTTPStatus.CONFLICT, first) from first
@@ -169,8 +170,15 @@ def _number(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _act(home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any]) -> Any:
-    """Run one action. DeviceError propagates (dispatch decides about retrying)."""
+def _act(
+    home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any], progress: TextProgress | None = None
+) -> Any:
+    """Run one action. DeviceError propagates (dispatch decides about retrying).
+
+    progress belongs to the request, not to the device: dispatch makes one for a call and passes the same
+    one to the retry after a search found the device elsewhere, so an action with progress of its own —
+    typing text (#92) — carries on where it stopped instead of starting over.
+    """
     try:
         if kind == "tv":
             tv = home.tv(dev_id)
@@ -190,7 +198,7 @@ def _act(home: Home, kind: str, dev_id: str, action: str, body: dict[str, Any]) 
                 text = body.get("text")
                 if not isinstance(text, str) or not text:
                     raise ApiError(HTTPStatus.BAD_REQUEST, "text_required")
-                return {"typed": tv.send_text(text, submit=bool(body.get("submit")))}
+                return {"typed": tv.send_text(text, submit=bool(body.get("submit")), progress=progress)}
             if action == "power":
                 on = body.get("on")
                 if not isinstance(on, bool):

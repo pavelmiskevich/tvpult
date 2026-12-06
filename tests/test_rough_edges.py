@@ -13,7 +13,7 @@ from tvpult.auth import COOKIE, LanAuth
 from tvpult.config import Config, TvConfig
 from tvpult.devices import DeviceError, Home, SamsungTv
 from tvpult.i18n import use_lang
-from tvpult.server import Listener, Presence, make_handler, serve
+from tvpult.server import ApiError, Listener, Presence, dispatch, make_handler, serve
 
 
 # --- 1. a busy port: one line, not a traceback; no listener left open -------------------------------------------
@@ -295,3 +295,132 @@ def test_a_confirm_that_keeps_failing_raises_after_typing_once():
     with pytest.raises(DeviceError):
         tv.send_text("hi", submit=True)
     assert typed == ["hi"]
+
+
+# --- 10. #92: the retry after a search confirms the text, it does not type it again ------------------------------
+class _MovingHome:
+    """The TV answers here, the confirm fails, a search finds the same TV at another address."""
+
+    def __init__(self, tv):
+        self.tv_ = tv
+        self.moves = 0
+
+    def tv(self, dev_id):
+        return self.tv_
+
+    def relocate(self, force=False):
+        self.moves += 1
+        self.tv_.online = lambda: True  # found: the action is run again, at the new address
+        return {"living": discovery.Found("192.168.1.51", "mac")}
+
+
+def test_a_retry_after_a_search_types_the_text_once():
+    # one HTTP request, two tries: typing got through, both confirms dropped, the handler found the TV
+    # at a new address and ran the action again — from the start, so the field held "hihi" (#92).
+    tv = _tv()
+    tv.online = lambda: False  # the first try: unreachable here, which is what makes the handler search
+    tv._require_online = lambda: None
+    typed = []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            raise ConnectionError("socket dropped")  # the confirm never gets through
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    home = _MovingHome(tv)
+    with pytest.raises(ApiError) as e:
+        dispatch(home, "POST", "/api/tv/living/text", {"text": "hi", "submit": True})
+    assert e.value.status == 409  # the failed confirm is still reported to the page
+    assert home.moves == 1
+    assert typed == ["hi"]  # once, not twice: the second try only repeats the confirm
+
+
+def test_a_new_request_types_again_after_a_failed_confirm():
+    # the progress belongs to one request: the next thing the person sends is typed from scratch,
+    # even the same string — otherwise a field the TV had cleared would stay empty forever.
+    tv = _tv()
+    tv._require_online = lambda: None
+    typed, confirms = [], []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            if len(confirms) < 2:
+                confirms.append(1)
+                raise ConnectionError("socket dropped")
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    with pytest.raises(DeviceError):
+        tv.send_text("hi", submit=True)  # typed once, both confirms dropped
+    assert tv.send_text("hi", submit=True) == 2  # a new request, and this time the confirm gets through
+    assert typed == ["hi", "hi"]
+
+
+# --- 11. #92 review: one request's progress is not the TV's progress --------------------------------------------
+class _HomeWithSearch:
+    """The TV answers here, the confirm fails, a search finds it at another address.
+
+    A search is a gap in time: while it runs the server is free to serve another page, so
+    `during_search` is called inside it — before the failed action is tried again.
+    """
+
+    def __init__(self, tv):
+        self.tv_ = tv
+        self.during_search = None
+        self.searches = 0
+
+    def tv(self, dev_id):
+        return self.tv_
+
+    def relocate(self, force=False):
+        self.searches += 1
+        if self.searches == 1 and self.during_search is not None:
+            self.during_search()
+        self.tv_.online = lambda: True
+        return {"living": discovery.Found("192.168.1.51", "mac")}
+
+
+def test_another_request_during_the_search_does_not_make_the_first_type_again():
+    # Request A types "first" and loses the confirm; while the handler searches, request B arrives and
+    # types "second"; A is tried again. Progress kept on the TV belongs to both at once: B has
+    # overwritten it, so A types its own string a second time and the field ends up
+    # "first second first" (#92 review).
+    tv = _tv()
+    tv.online = lambda: False
+    tv._require_online = lambda: None
+    typed = []
+
+    class Remote:
+        def send_text(self, text):
+            typed.append(text)
+
+        def end_text(self):
+            raise ConnectionError("socket dropped")  # no confirm ever gets through
+
+        def close(self):
+            pass
+
+    tv._remote = lambda: Remote()
+    home = _HomeWithSearch(tv)
+
+    def second_request():
+        with pytest.raises(ApiError):
+            dispatch(home, "POST", "/api/tv/living/text", {"text": "second", "submit": True})
+
+    home.during_search = second_request
+    with pytest.raises(ApiError) as e:
+        dispatch(home, "POST", "/api/tv/living/text", {"text": "first", "submit": True})
+    assert e.value.status == 409
+    assert home.searches == 2  # both requests were retried at the new address
+    assert typed == ["first", "second"]  # each request typed once, neither repeated the other

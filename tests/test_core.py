@@ -110,7 +110,9 @@ class FakeTv:
     def power_off(self):
         return "turned off"
 
-    def send_text(self, text, submit=False):
+    def send_text(self, text, submit=False, progress=None):
+        # progress is what the handler passes so that a retry after a search does not type again (#92);
+        # these calls are fresh, so the recorded tuple stays the same shape
         self.calls.append(("text", text, submit))
         return len(text)
 
