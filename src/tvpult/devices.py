@@ -690,7 +690,8 @@ PAIRING_BUSY = "busy_pairing"  # error code
 
 # A candidate of the setup wizard is numbered `c1.<search>`: the place in the list plus a token this one search
 # got. The token is not a secret — it only tells the searches apart, so an id an older page still holds can
-# never name a TV of a newer list (where the same number is another TV).
+# never name a TV of a newer list (where the same number is another TV). Token and list are one snapshot,
+# published together, so the token an id carries is always the token of the list it is checked against (#87).
 CANDIDATE_ID = re.compile(r"c\d{1,4}\.([0-9a-f]{12})")
 
 
@@ -744,8 +745,7 @@ class Home:
         self._snapshots_lock = threading.Lock()
         self._clock = time.monotonic
         self._keep_alive = keep_alive
-        self._candidates: dict[str, dict[str, Any]] = {}
-        self._search_gen = ""  # the token of the wizard's last search ("" until one ran)
+        self._search: tuple[str, dict[str, dict[str, Any]]] = ("", {})  # the wizard's last search: token and its list
         self._setup_lock = threading.Lock()  # one pairing at a time (wizard and re-pairing)
         self._config_lock = threading.Lock()  # one writer of devices.toml at a time
         # devices.toml couldn't be read (app mode starts anyway and the page shows this); nothing is written then
@@ -764,11 +764,13 @@ class Home:
 
         Pairing later accepts only these ids — never an address from the page. An id also says which
         search it came from, so a page that searched earlier cannot pair a TV its id now points at.
+        Token and list are published in one step (#87): two pages that search at the same moment can
+        take turns inside this method, and neither may be handed an id of the other's list.
         """
         found = self.scan_tvs()
-        self._search_gen = secrets.token_hex(6)  # a token for this search, guessed by nobody
-        candidates = {f"c{i}.{self._search_gen}": t for i, t in enumerate(found, 1)}
-        self._candidates = candidates
+        token = secrets.token_hex(6)  # a token for this search, guessed by nobody
+        candidates = {f"c{i}.{token}": t for i, t in enumerate(found, 1)}  # the token stays this search's own
+        self._search = (token, candidates)  # one assignment: a token without its list is never published
         return [{**t, "cid": cid} for cid, t in candidates.items()]
 
     def setup_pair(self, cid: str, name: str, timeout: float = 45) -> dict[str, Any]:
@@ -777,9 +779,10 @@ class Home:
         An id of an older search is refused (`search_stale`): another page searched meanwhile, and in the
         list we have now that number is another TV — precisely the one the person didn't choose.
         """
-        if _search_of(cid) != self._search_gen:
-            raise DeviceError(code="search_stale" if self._search_gen else "not_in_search")
-        t = self._candidates.get(cid)
+        token, candidates = self._search  # one search read: the id is checked against the list it came with (#87)
+        if _search_of(cid) != token:
+            raise DeviceError(code="search_stale" if token else "not_in_search")
+        t = candidates.get(cid)
         if t is None:
             raise DeviceError(code="not_in_search")
         if t["configured"]:
@@ -865,7 +868,7 @@ class Home:
         else:
             self.bars.pop(dev_id, None)
             self.config.soundbars.pop(dev_id, None)
-        self._candidates = {}  # the last search's "already connected" marks are stale now
+        self._search = ("", {})  # the last search's "already connected" marks are stale now
         if self.book.hosts.pop(dev_id, None) is not None:
             with contextlib.suppress(OSError):
                 self.book.save()
