@@ -89,6 +89,18 @@ class _Identity:
         self.host, self.at, self.wrong_host, self.reason = None, 0.0, None, None
 
 
+class TextProgress:
+    """How far one text-typing request has come (#92) — kept by the one who asked for the typing.
+
+    One object belongs to one request and is handed to both its tries, so a retry repeats only the
+    confirming key. Nothing is remembered on the TV: a second page typing something else gets its own
+    progress and cannot make the first request type its string all over again.
+    """
+
+    def __init__(self) -> None:
+        self.text: str | None = None  # in the TV's field already, waiting for the confirm
+
+
 class SamsungTv:
     def __init__(
         self,
@@ -118,7 +130,6 @@ class SamsungTv:
         self._scan_at = 0.0  # when every app was last asked
         self._identity = _Identity()
         self._arp_fn = discovery.read_arp
-        self._awaiting_confirm: str | None = None  # text already in the TV's field, waiting for the confirm
         self.switched_off = False  # turned off from the remote: missing on purpose, not searched for
 
     # --- address ----------------------------------------------------------------
@@ -427,37 +438,35 @@ class SamsungTv:
 
         return self._with_remote(go)
 
-    def send_text(self, text: str, submit: bool = False, resume: bool = False) -> int:
+    def send_text(self, text: str, submit: bool = False, progress: TextProgress | None = None) -> int:
         """Type into the text field currently open on the TV (search box, password...).
 
-        resume marks the same request being tried again after a search found the TV at another address
-        (#92): text that is already in the field stays there, only the confirm goes out a second time.
+        progress belongs to one request (#92): whoever asks for the typing keeps it and hands the same
+        object over when the action is tried again after a search found the TV at another address, so the
+        text already in the field stays there and only the confirm goes out a second time. Without it this
+        call keeps its own: a reconnect inside the call does not type twice, but the next request types
+        from scratch.
         """
         if not text or len(text) > 256:
             raise DeviceError(code="text_length")
         self._require_online()
-        if not resume:
-            self._awaiting_confirm = None  # a new request types for itself, whatever an older one left behind
-
-        typed: list[str] = [text] if resume and self._awaiting_confirm == text else []
+        if progress is None:
+            progress = TextProgress()  # a call on its own remembers what it typed (#56)
 
         def go(tv):
             # #56: typing and the confirming end_text() are separate steps. Once the text is through, a
-            # reconnect resumes at the confirm only — retyping doubled the string in the field (like the
-            # carried-over key list in send_keys). An error while typing leaves the flag unset: full retry.
-            if not typed:
+            # retry repeats the confirm only — retyping doubled the string in the field (like the
+            # carried-over key list in send_keys). Both retries read the same progress: the one
+            # _with_remote makes after a reconnect and the handler's second try after a search.
+            # An error while typing leaves it untouched: that retry types everything.
+            if progress.text != text:
                 tv.send_text(text)
-                typed.append(text)
-                self._awaiting_confirm = text  # #92: in the field now, so any retry of this request knows
+                progress.text = text  # #92: in the field now, so any retry of this request knows
             if submit:
                 tv.end_text()
             return len(text)
 
-        # A DeviceError leaves the flag set: the text is in the field and the retry confirms it. Clearing
-        # it here on success is what keeps the next request typing.
-        out = self._with_remote(go)
-        self._awaiting_confirm = None
-        return out
+        return self._with_remote(go)
 
     def resolve_app(self, app: str) -> str:
         for a in self.installed_apps():
