@@ -5,6 +5,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Two instances over one data dir no longer lose a phone that signed in at the same moment (#86): a sign-in
+  and a revoke now hold the sessions file in a lock of its own while they read the list, change it and write
+  it back, so both phones stay signed in and a revocation stays revoked. Before, each instance only waited
+  for itself, and the write that landed last carried its own older copy of the list — the other phone was
+  signed out without a word. The lock is taken after the PIN has been checked, so a store the other instance
+  is slow about never changes the answer a wrong PIN gets: the phone still hears "wrong PIN", not nothing.
 - One id no longer names a TV and a soundbar at once (#57): `devices.toml` is checked when read, so a file
   where both types claim the same id is now refused with a single message naming both sections
   (`[tv.room] = [soundbar.room]`). Before, the file loaded and one of the two devices stayed unreachable

@@ -304,11 +304,10 @@ def test_a_save_that_never_gets_through_leaves_the_store_alone(store, clock, mon
     assert len(a.sessions()) == 1  # the failed sign-in left nothing behind in the list
 
 
-def test_two_instances_never_share_a_temp_file(store, clock):
+def test_two_instances_writing_at_once_keep_every_phone_and_leave_no_temp_file(store, clock):
     # the old shared "sessions.tmp" was overwritten or moved away by the other instance
-    # (WinError 32 / FileNotFoundError / swapped contents); per-write temp names remove that. Which
-    # list survives simultaneous writes is the accepted same-millisecond race — here we require
-    # that no write errors and no temp files stay in the dir
+    # (WinError 32 / FileNotFoundError / swapped contents); per-write temp names remove that. Since #86 a
+    # write also holds the store, so a phone whose sign-in said yes is on disk afterwards — all of them
     a = LanAuth(store, clock=clock, pin="123456")
     b = LanAuth(store, clock=clock, pin="123456")
     errors = []
@@ -328,7 +327,163 @@ def test_two_instances_never_share_a_temp_file(store, clock):
         t.join()
     assert errors == []
     assert not list(store.parent.glob("*.tmp"))
-    assert len(json.loads(store.read_text(encoding="utf-8"))["sessions"]) >= 1
+    disk = json.loads(store.read_text(encoding="utf-8"))["sessions"]
+    assert len(disk) == 8 and {s["label"] for s in disk} == {f"Phone 192.0.2.{20 + i}" for i in range(8)}
+
+
+def test_two_instances_signing_in_at_once_keep_both_phones(store, clock, monkeypatch):
+    """#86: two tvpults over one data dir, two phones signed in at the same moment — both stay signed in.
+
+    Each instance only ever had its own `self._lock`, so nothing stopped the second from writing its list
+    while the first had read the store but not moved its own file over it yet: the write that landed last
+    carried its own stale copy, and the other phone lost its session without a word. The hook moves the
+    second sign-in into exactly that gap instead of waiting for two threads to meet in it.
+    """
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    about_to_write, other_finished = threading.Event(), threading.Event()
+    main = threading.current_thread()
+    real_replace = os.replace
+    tokens = []
+
+    def let_the_other_write_first(src, dst, **kw):
+        if threading.current_thread() is main:  # our instance stands between reading the store and replacing it
+            about_to_write.set()
+            other_finished.wait(0.5)  # the other one writes into this gap on main; a held store makes it wait
+        return real_replace(src, dst, **kw)
+
+    def other_phone():
+        about_to_write.wait(10)
+        tokens.append(b.sign_in("192.0.2.11", "123456", "Phone 2"))
+        other_finished.set()
+
+    monkeypatch.setattr(os, "replace", let_the_other_write_first)
+    phone = threading.Thread(target=other_phone)
+    phone.start()
+    ta = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    phone.join(30)
+
+    assert [s["label"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]] == ["Phone 1", "Phone 2"]
+    again = LanAuth(store, clock=clock, pin="123456")  # what the criterion asks: reopening the store keeps both
+    assert again.valid(ta) and again.valid(tokens[0])
+
+
+def test_a_store_held_by_another_instance_is_never_written_over(store, clock, monkeypatch):
+    """A sign-in that cannot have the store breaks instead of writing a list it never read (#86).
+
+    The other tvpult of this data dir is normally in and out of the store in a few milliseconds; a wedged one
+    holds it forever, and handing a phone a token whose session the disk never sees would be worse than the
+    error the person can retry.
+    """
+    a = LanAuth(store, clock=clock, pin="123456")
+    b = LanAuth(store, clock=clock, pin="123456")
+    tx = a.sign_in("192.0.2.10", "123456", "Phone 1")
+    good = store.read_bytes()
+    monkeypatch.setattr("tvpult.auth.LOCK_TRIES", 3)  # a stuck holder: wait a moment, not the full 4 seconds
+    with b._writing_store(), pytest.raises(OSError):  # b holds the store, the way the other instance does mid-write
+        b.sign_in("192.0.2.11", "123456", "Phone 2")  # waiting for the store is the end of it: no token, no write
+    assert store.read_bytes() == good  # b wrote nothing over what a had just written
+    assert [s["label"] for s in b.sessions()] == ["Phone 1"]  # and kept no phantom session of its own
+    tb = b.sign_in("192.0.2.11", "123456", "Phone 2")  # the holder let go: the phone signs in on the retry
+    assert a.valid(tx) and b.valid(tb) and a.valid(tb)
+    assert {s["label"] for s in json.loads(store.read_text(encoding="utf-8"))["sessions"]} == {
+        "Phone 1",
+        "Phone 2",
+    }
+
+
+# --- #86 review: the store is taken after the PIN proved right, not before the check ----------------------------
+@pytest.fixture
+def held_store(tmp_path, clock, monkeypatch):
+    """An instance of ours facing a store it cannot have: a wedged tvpult next door holds it past our patience.
+
+    `LOCK_TRIES` is cut to three, the same way the other test does it: waiting out the real four seconds of a
+    stuck holder would only slow the check down, not say anything new about it.
+    """
+    monkeypatch.setattr("tvpult.auth.LOCK_TRIES", 3)
+    busy = LanAuth(tmp_path / "sessions.json", clock=clock, pin="123456")
+    signed_in = LanAuth(tmp_path / "sessions.json", clock=clock, pin="123456")
+    signed_in.sign_in("192.0.2.10", "123456", "Phone 1")
+    return busy, signed_in
+
+
+def test_a_typo_is_answered_as_a_typo_while_the_store_is_busy(held_store):
+    """The reviewer's case: a busy store must not turn an ordinary wrong PIN into an OSError.
+
+    /api/login catches SignInError and nothing else, so an OSError out of sign_in is a dropped connection:
+    the phone learns nothing, and the failure does not even count towards the limit that stops a guesser.
+    """
+    busy, other = held_store
+    with other._writing_store(), pytest.raises(SignInError) as wrong:  # held, as a stuck instance holds it
+        busy.sign_in("192.0.2.11", "000000", "Phone 2")
+    assert (wrong.value.status, wrong.value.code) == (401, "wrong_pin")
+    assert busy.wrong_pins() == 1  # the attempt counted, exactly as it does with a free store
+
+
+def test_a_busy_store_keeps_the_two_refusals_about_attempts(held_store):
+    """Both answers about attempts are made of in-memory state, so a busy store cannot reach them."""
+    busy, other = held_store
+    with other._writing_store():
+        for _ in range(PER_ADDRESS_FAILS):  # one address: every typo is refused as a typo, as always
+            with pytest.raises(SignInError) as refusal:
+                busy.sign_in("192.0.2.12", "000000", "Phone 3")
+            assert (refusal.value.status, refusal.value.code) == (401, "wrong_pin")
+
+        # the limit stands in the way from here on, and it answers before the PIN: still 429, not an OSError
+        with pytest.raises(SignInError) as locked:
+            busy.sign_in("192.0.2.12", "123456", "Phone 3")
+        assert (locked.value.status, locked.value.code) == (429, "pin_locked")
+
+        busy.paused = True  # the right PIN after the pause: still refused, and still as a refusal
+        with pytest.raises(SignInError) as paused:
+            busy.sign_in("192.0.2.13", "123456", "Phone 4")
+        assert (paused.value.status, paused.value.code) == (429, "pin_paused")
+
+
+def test_a_lock_file_that_cannot_be_opened_does_not_answer_a_typo_with_an_oserror(tmp_path, clock):
+    """The other way the store can be unavailable: something else already owns the lock file's name."""
+    store = tmp_path / "sessions.json"
+    (tmp_path / "sessions.json.lock").mkdir()  # a directory where the lock file would be: os.open fails
+    a = LanAuth(store, clock=clock, pin="123456")
+    with pytest.raises(SignInError) as wrong:
+        a.sign_in("192.0.2.11", "000000", "Phone 2")
+    assert (wrong.value.status, wrong.value.code) == (401, "wrong_pin")
+
+
+def test_the_answer_to_a_right_pin_while_the_store_is_busy_is_still_an_error(held_store):
+    """The order is not a way to avoid the wait: a sign-in that cannot write still says so.
+
+    A refusal invented here would be worse than the OSError — the phone would hold a token whose session the
+    disk never saw and get 401 on every request until it gave up (#86 as reviewed and merged).
+    """
+    busy, other = held_store
+    good = other.store.read_bytes()
+    with other._writing_store(), pytest.raises(OSError):  # a write it cannot make is not a token to hand out
+        busy.sign_in("192.0.2.14", "123456", "Phone 5")
+    assert [s["label"] for s in busy.sessions()] == ["Phone 1"]  # no phantom session of its own either
+    assert busy.store.read_bytes() == good  # nothing was written over the other instance's list
+    token = busy.sign_in("192.0.2.14", "123456", "Phone 5")  # the holder let go: the retry signs in
+    assert busy.valid(token) and other.valid(token)
+
+
+def test_a_wrong_pin_over_http_gets_its_401_while_the_store_is_busy(tmp_path, clock, monkeypatch):
+    """The same thing as the phone sees it: /api/login answers, instead of the connection just ending.
+
+    The handler catches SignInError and lets anything else through, so while another instance held the store a
+    typo used to leave the request without a reply. LOCK_TRIES is cut short because a stuck holder is what is
+    being reproduced; four seconds of waiting would only slow the check down.
+    """
+    monkeypatch.setattr("tvpult.auth.LOCK_TRIES", 3)
+    auth = LanAuth(tmp_path / "sessions.json", clock=clock, pin="123456")
+    other = LanAuth(tmp_path / "sessions.json", clock=clock, pin="123456")
+    other.sign_in("192.0.2.10", "123456", "Phone 1")
+    srv, base = _server("lan", auth)
+    try:
+        with other._writing_store():
+            status, body = _call(base + "/api/login", {"pin": "000000"}, X)[:2]
+        assert (status, body["code"]) == (401, "wrong_pin")
+    finally:
+        srv.shutdown()
 
 
 def test_cookie_helpers():
