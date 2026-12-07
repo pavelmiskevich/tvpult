@@ -12,6 +12,11 @@ import pytest
 
 from tvpult import cli, discovery, server
 from tvpult.auth import LanAuth
+from tvpult.i18n import t
+
+
+def _no_server(*a, **k):
+    raise AssertionError("a bad port must not start the server or open the browser")
 
 
 class _ExitAtOnce:
@@ -84,3 +89,48 @@ def test_app_lan_with_a_console_still_shows_the_pin(
     out = capsys.readouterr().out
     assert "192.0.2.20" in out and "PIN: 123456" in out  # criterion: the interactive console keeps it
     assert "123456" not in cli.log_file().read_text(encoding="utf-8")  # and the log file never had it
+
+
+def test_windowless_bad_port_reaches_the_log(monkeypatch):
+    """#94: a bad --port without a console must still leave its reason in tvpult.log, with code 2.
+
+    The range check runs ahead of the log setup - a bad port must never arrive behind a file error - so the
+    windowless start writes this one line itself instead of waiting for a console that does not exist.
+    Starting the server or opening the browser stays forbidden.
+    """
+    monkeypatch.setattr(sys, "stdout", None, raising=False)  # what pythonw gives: no console at all
+    monkeypatch.setattr(sys, "stderr", None, raising=False)
+    monkeypatch.setattr(server, "serve", _no_server)
+    monkeypatch.setattr(cli, "_open_remote", _no_server)
+    assert cli.main(["--no-browser", "app", "--port", "99999"]) == 2
+    assert sys.stdout is None  # the order the check keeps: no console was invented, the log got the line
+    journal = cli.log_file().read_text(encoding="utf-8")
+    assert t("cli.bad_port", port=99999) in journal
+    assert "ERROR" in journal  # it reads as a failure among the start-up lines, not as one of them
+
+
+def test_bad_port_with_an_unusable_data_dir_is_still_one_line(monkeypatch, tmp_path, capsys):
+    """#94: the check may not sit behind the file operations it was moved after.
+
+    A plain file where the data folder should be made used to raise FileExistsError before the reason was
+    printed. A bad port is one line and code 2, whatever the data folder is doing.
+    """
+    holder = tmp_path / "not-a-folder"
+    holder.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(server, "serve", _no_server)
+    assert cli.main(["--data-dir", str(holder), "app", "--port", "0"]) == 2
+    err = capsys.readouterr().err
+    assert t("cli.bad_port", port=0) in err
+    assert "Traceback" not in err and "FileExistsError" not in err
+    assert holder.read_text(encoding="utf-8") == "x"  # nothing was written over the file in the way
+
+
+def test_windowless_bad_port_without_a_writeable_log_keeps_code_two(monkeypatch, tmp_path):
+    """The other half of #94: no console and no log to write to still leaves the code that says what failed."""
+    holder = tmp_path / "not-a-folder"
+    holder.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", None, raising=False)
+    monkeypatch.setattr(sys, "stderr", None, raising=False)
+    monkeypatch.setattr(server, "serve", _no_server)
+    assert cli.main(["--no-browser", "--data-dir", str(holder), "app", "--port", "0"]) == 2
+    assert holder.read_text(encoding="utf-8") == "x"  # the write that could not happen left no mess behind

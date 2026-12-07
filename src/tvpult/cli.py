@@ -100,6 +100,28 @@ def _windowless_output() -> None:
     sys.stderr = sys.stderr or stream
 
 
+def _tell_about_bad_port(port: int) -> int:
+    """A port out of range: one line and exit code 2, with nothing else touched (#94).
+
+    The line goes to the console when there is one. A windowless start (the shortcut runs pythonw) has no
+    console, and the log is not open yet: the range check runs ahead of every file operation, so that a data
+    folder we cannot open never hides the reason behind its own error. So this one line goes to the log
+    directly; a log that will not take it leaves the exit code as the whole report.
+    """
+    reason = t("cli.bad_port", port=port)
+    if sys.stderr is not None:
+        print(reason, file=sys.stderr)
+        return 2
+    line = logging.Formatter("%(asctime)s %(levelname)s %(message)s").format(
+        logging.LogRecord("tvpult", logging.ERROR, __name__, 0, reason, None, None)
+    )
+    with contextlib.suppress(OSError):
+        paths.data_dir().mkdir(parents=True, exist_ok=True)
+        with log_file().open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    return 2
+
+
 def _tailscale_self() -> tuple[str | None, str | None]:
     exe = shutil.which("tailscale")
     if not exe:
@@ -484,12 +506,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("paths", help=t("cli.cmd.paths"))
 
     a = p.parse_args(argv)
-    if a.cmd in ("serve", "app", "shortcut") and a.port is not None and not 1 <= a.port <= 65535:
-        # before the "already running?" check, the browser and the bind: a bad port is one line, no traceback
-        # (`shortcut` too: a port out of range would be written into the shortcut and break it later)
-        print(t("cli.bad_port", port=a.port), file=sys.stderr)
-        return 2
     paths.use_paths(a.config, a.data_dir)
+    if a.cmd in ("serve", "app", "shortcut") and a.port is not None and not 1 <= a.port <= 65535:
+        # ahead of the log, the "already running?" check, the browser and the bind: a bad port is one line and
+        # code 2, never hidden behind a file error (`shortcut` too: an out-of-range port would be written into
+        # the shortcut and break it later). A windowless start has no console, so it gets its own write (#94).
+        return _tell_about_bad_port(a.port)
     _windowless_output()
     logging.basicConfig(
         level=logging.INFO if (a.verbose or a.cmd == "app") else logging.WARNING,
