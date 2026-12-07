@@ -1,7 +1,12 @@
-"""#63: a devices.toml that can't be read (a folder, a denied file) becomes a ConfigError the window shows.
+"""#63 and #90: a devices.toml that can't be read (a folder, a denied file) becomes a ConfigError the page shows.
 
 The handler in cli.py already prints a ConfigError and returns 1 (or keeps the shortcut's page up);
 what load_config must do is not let an OSError escape. A missing file still means the setup wizard.
+
+#90 is about how the loader learns whether the file is there. `exists()` and `is_dir()` are no help: Python
+3.12 and 3.13 let PermissionError out of them, Python 3.14 answers `False` instead — for a denied file just
+as for a missing one. So the loader asks for the file's own metadata: `FileNotFoundError` means first run,
+any other denial is the same localized ConfigError, never a traceback and never the wizard.
 """
 
 from pathlib import Path
@@ -14,6 +19,21 @@ from tvpult.i18n import strings, use_lang
 from tvpult.server import dispatch
 
 NEW_CODES = ("config_not_file", "config_unreadable")
+
+
+def _denied_stat(monkeypatch):
+    """The OS refuses the metadata check: this is what a locked file or an unreadable folder does to us."""
+
+    def denied(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "stat", denied)
+
+
+def _says_absent(monkeypatch):
+    """Python 3.14 answers `False` to exists()/is_dir() when the metadata check was denied."""
+    monkeypatch.setattr(Path, "exists", lambda self, **k: False)
+    monkeypatch.setattr(Path, "is_dir", lambda self: False)
 
 
 # --- load_config ------------------------------------------------------------------------------------------
@@ -39,6 +59,88 @@ def test_a_denied_read_keeps_the_os_reason(tmp_path, monkeypatch):
     assert e.value.code == "config_unreadable"
     assert e.value.params["where"] == str(p)
     assert e.value.params["detail"] == "denied"
+
+
+# --- #90: the OS may deny the metadata check itself, before any read ----------------------------------------
+def test_a_denied_stat_becomes_a_config_error(tmp_path, monkeypatch):
+    # e.g. an unreadable parent folder: the refusal is a denied file, not an absent one
+    p = tmp_path / "private" / "devices.toml"
+    _denied_stat(monkeypatch)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert e.value.code == "config_unreadable"
+    assert e.value.params["where"] == str(p)
+    assert e.value.params["detail"] == "denied"
+
+
+def test_a_denial_that_python_314_calls_absent_is_still_a_config_error(tmp_path, monkeypatch):
+    # the case the check on exists()/is_dir() missed: 3.14 swallows the refusal and says "no such file",
+    # which is the words for "start the wizard" — and a wizard would write over a file that only is locked
+    p = tmp_path / "private" / "devices.toml"
+    _denied_stat(monkeypatch)
+    _says_absent(monkeypatch)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert e.value.code == "config_unreadable"
+    assert e.value.params["detail"] == "denied"
+
+
+def test_a_folder_is_named_even_when_is_dir_does_not_see_it(tmp_path, monkeypatch):
+    # same swallowing on the second check: 3.14 says "not a folder" about a folder it may not look into,
+    # and the file's own metadata still says what it is
+    _says_absent(monkeypatch)
+    with pytest.raises(ConfigError) as e:
+        load_config(tmp_path)
+    assert e.value.code == "config_not_file"
+
+
+# --- a genuinely missing file is first run, not an error ------------------------------------------------------
+def test_a_file_that_is_really_absent_means_the_wizard(tmp_path):
+    assert load_config(tmp_path / "devices.toml").empty
+
+
+def test_a_path_through_a_file_means_the_wizard(tmp_path):
+    # devices.toml inside something that is a plain file: the OS says NotADirectoryError, still no config yet
+    holder = tmp_path / "notafolder"
+    holder.write_text("x", encoding="utf-8")
+    assert load_config(holder / "devices.toml").empty
+
+
+# --- the command line and the shortcut page ------------------------------------------------------------------
+def test_cli_status_with_a_denied_stat_exits_one_without_a_traceback(tmp_path, monkeypatch, capsys):
+    from tvpult.cli import main
+
+    _denied_stat(monkeypatch)
+    _says_absent(monkeypatch)
+    use_lang("en")
+    assert main(["status"]) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "PermissionError" not in err
+    assert "can't read" in err and str(config.config_file()) in err  # the file, not the wizard
+    assert "setup wizard" not in err  # a locked file is not an invitation to write a new one
+
+
+def test_app_mode_with_a_denied_stat_starts_anyway(monkeypatch, tmp_path):
+    from tvpult import cli, server
+
+    started = {}
+    monkeypatch.setattr(cli, "_our_server_running", lambda port: False)
+    monkeypatch.setattr(server, "serve", lambda home, *a, **k: started.setdefault("home", home))
+
+    _denied_stat(monkeypatch)
+    _says_absent(monkeypatch)
+    denied_path = str(tmp_path / "secret" / "devices.toml")
+    try:
+        assert cli.main(["--no-browser", "--config", denied_path, "app", "--port", "8797"]) == 0
+    finally:
+        import logging
+
+        for h in [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]:
+            logging.getLogger().removeHandler(h)
+            h.close()
+    home = started["home"]
+    assert home.config_error is not None and home.config_error.code == "config_unreadable"
+    assert not home.setup_needed  # the wizard would overwrite a file we failed to see
 
 
 def test_a_missing_file_still_means_the_wizard(capsys):
@@ -75,7 +177,6 @@ def test_both_new_codes_are_translated():
     assert "denied" in e2.localized()  # the OS reason survives in the translated line
 
 
-# --- the command line and the shortcut page ------------------------------------------------------------------
 def test_cli_status_with_a_folder_exits_one_with_a_message(tmp_path, capsys):
     from tvpult.cli import main
 
