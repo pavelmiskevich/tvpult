@@ -342,6 +342,31 @@ def _launch_path(value: str | Path) -> str:
     return os.path.abspath(os.fspath(value))
 
 
+def _shortcut_profile(config: str | Path | None, data_dir: str | Path | None) -> tuple[str | None, str | None]:
+    """The places the shortcut must open, spelled out for the launch; None where it shares the default profile.
+
+    A profile is named by `--config`/`--data-dir` or by TVPULT_CONFIG/TVPULT_DATA_DIR. A flag already goes
+    into the launch tokens as an absolute path; an environment value did not, and the process the shortcut
+    starts reads it again - a relative one resolves against wherever that process happens to begin, so
+    `profile-data` became `profile-data/profile-data`, and a start that did not inherit the variable opens
+    the default profile in silence. So a place that came from the environment is written out as this process
+    sees it. A place nobody named stays unnamed: that is the shared default, and a shortcut made for it should
+    follow it when the user moves the profile elsewhere.
+    """
+    kept: list[str | None] = []
+    for given, env, chosen in (
+        (config, "TVPULT_CONFIG", paths.config_file()),
+        (data_dir, "TVPULT_DATA_DIR", paths.data_dir()),
+    ):
+        if given:
+            kept.append(_launch_path(given))
+        elif os.environ.get(env):
+            kept.append(_launch_path(chosen))
+        else:
+            kept.append(None)
+    return kept[0], kept[1]
+
+
 def shortcut_arguments(
     base: str = "-m tvpult app",
     config: str | Path | None = None,
@@ -349,12 +374,13 @@ def shortcut_arguments(
     lan: bool = False,
     port: int | None = None,
 ) -> list[str]:
-    """The shortcut's launch tokens: `-m tvpult app` plus any paths the user passed explicitly.
+    """The shortcut's launch tokens: `-m tvpult app` plus the profile it opens, if one is to be named.
 
     `--config`/`--data-dir` are tvpult's global options, so they go before the `app` subcommand (as on the
     command line); `--lan` and `--port` belong to `app` and come after. Paths are stored absolute so the
-    shortcut opens the same profile from wherever it is started. With no paths given the command is just
-    `base`.
+    shortcut opens the same profile from wherever it is started - the caller works out which those are,
+    the flags or the places TVPULT_CONFIG/TVPULT_DATA_DIR pointed at (#88). With no profile named the command
+    is just `base`.
     """
     tokens = base.split()
     command = tokens.pop()  # "app"; the global options have to come before it
@@ -383,8 +409,8 @@ def _make_shortcut(
     macOS: an app in ~/Applications. It starts the remote in its own window and stops when that is closed.
 
     lan: the shortcut also opens the remote to phones on the home network (PIN sign-in).
-    config/data_dir: the paths the command was given (if any); the shortcut keeps them, so it opens
-    that profile rather than the default one.
+    config/data_dir: the paths the command was given (if any); with none, a profile the environment
+    named is the one the shortcut keeps, so it opens that profile rather than the default one (#88).
     port: the port the shortcut starts the remote on (#89); a second profile needs one of its own,
     because the first remote already holds the default port.
     """
@@ -393,26 +419,32 @@ def _make_shortcut(
 
     platform = platform or sys.platform
     target, base = shortcut_target(platform=platform)
-    tokens = shortcut_arguments(base, config, data_dir, lan, port)
+    keep_config, keep_data = _shortcut_profile(config, data_dir)
+    tokens = shortcut_arguments(base, keep_config, keep_data, lan, port)
+    # #88: one absolute data folder for the whole shortcut - the launch argument, the working folder and the
+    # icon name the same place. A .lnk, a .desktop entry or a Finder bundle says nothing about where it
+    # starts, and the macOS launcher's `cd ... || exit 1` gave up on a relative folder before Python was
+    # reached.
+    data = Path(keep_data or _launch_path(paths.data_dir()))
     try:
         if platform == "darwin":
             app = shortcuts.make_mac_app(
-                target, tokens, shortcut_name(), _version(), paths.data_dir(), Path.home() / "Applications"
+                target, tokens, shortcut_name(), _version(), data, Path.home() / "Applications"
             )
             return [str(app)]
         if platform != "win32":
             apps, desktop = shortcuts.linux_dirs()
             made = shortcuts.make_linux_shortcut(
-                target, tokens, shortcut_name(), t("shortcut.description"), paths.data_dir(), apps, desktop
+                target, tokens, shortcut_name(), t("shortcut.description"), data, apps, desktop
             )
             return [str(p) for p in made]
     except OSError as e:
         raise DeviceError(code="shortcut", detail=str(e)) from e
-    icon = paths.data_dir() / "tvpult.ico"
+    icon = data / "tvpult.ico"
     write_icon(icon)
     # the .lnk stores one argument string, parsed like a Windows command line: quote each path as such
     arguments = subprocess.list2cmdline(tokens)
-    script = shortcut_script(target, arguments, paths.data_dir(), icon)
+    script = shortcut_script(target, arguments, data, icon)
     # -EncodedCommand (UTF-16LE base64): the Cyrillic name survives; a plain -Command argument
     # turned it into '?', which Windows refuses in file names.
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
