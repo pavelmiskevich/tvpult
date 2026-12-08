@@ -5,6 +5,13 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- A button on the remote no longer sends its command twice, and a request that never comes back is no longer
+  waited on forever (#68). Each control now carries one command at a time: a second tap while the first is still
+  on its way is dropped, so a double tap on POWER switches the TV off once instead of off and straight back on.
+  Every request gives up after a limit — 15 s for a status poll, 45 s for a command, 90 s for connecting a TV,
+  which waits for a person at the screen. A laptop that fell asleep, or a TV that caught dead Wi-Fi, used to leave
+  the page with neither an answer nor an error: the button stayed stuck and the status never came back. Now the
+  page says the computer did not answer in time and keeps asking.
 - Two tvpult instances over one data dir no longer lose a phone that signed in at the same moment (#65, #86): every
   session operation re-reads the shared sessions file and writes it back in one atomic step, and a sign-in and a
   revoke now hold that file in a lock of its own while they do it, so both phones stay signed in and a revocation

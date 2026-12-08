@@ -372,12 +372,32 @@ const capital = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 const closedText = (d, offKey) => d.identity
   ? capital(errText(d.identity, { name: d.name }, t(offKey))) : t(offKey);
 
-async function api(path, body) {
+// No request may hang forever: a computer that fell asleep or a TV that caught dead Wi-Fi would leave the
+// page with neither an answer nor an error — a button stuck busy and a poll that never comes back (#68).
+// The limits are generous on purpose, a merely slow request still finishes; only one that never comes back
+// is given up on. Pairing waits for a person at the TV (45 s on the server), so it gets the longest.
+const TIMEOUT = { poll: 15000, command: 45000, pair: 90000 };
+
+// fetch and its answer, both inside one timeout: aborting only the fetch would leave the body to hang.
+async function fetchJson(path, opt, timeout) {
+  const ctrl = new AbortController();
+  const stop = setTimeout(() => ctrl.abort(), timeout);
+  try {
+    const r = await fetch(path, { ...opt, signal: ctrl.signal });
+    return { r, data: await r.json().catch(() => ({})) };
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new Error(t("timeout", { s: Math.round(timeout / 1000) }));
+    throw e;
+  } finally {
+    clearTimeout(stop);
+  }
+}
+
+async function api(path, body, timeout = TIMEOUT.command) {
   const opt = body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json", "X-Tvpult": "1" }, body: JSON.stringify(body),
   };
-  const r = await fetch(path, opt);
-  const data = await r.json().catch(() => ({}));
+  const { r, data } = await fetchJson(path, opt, timeout);
   if (r.status === 401 && data.code === "pin_required") {  // a phone on the home network, not signed in yet
     if (!state.needPin) { state.needPin = true; render(); }
     const e = new Error(t("pin.needed")); e.pin = true; throw e;
@@ -410,9 +430,9 @@ $("pinForm").addEventListener("submit", async (e) => {
 async function loadLan() {
   let info;
   try {
-    const r = await fetch("/api/lan");
+    const { r, data } = await fetchJson("/api/lan", {}, TIMEOUT.poll);
     if (!r.ok) { $("phone").hidden = true; return; }
-    info = await r.json();
+    info = data;
   } catch (_) { return; }
   $("phone").hidden = !info.enabled;
   if (!info.enabled) return;
@@ -557,7 +577,7 @@ function deviceCard(d) {
     pair.onclick = async () => {
       buzz(); pair.disabled = true;
       say("wait", "pair.look_maybe");
-      try { await api("/api/settings/pair", { kind: "tv", id: d.id }); say("ok", "pair.ok"); }
+      try { await api("/api/settings/pair", { kind: "tv", id: d.id }, TIMEOUT.pair); say("ok", "pair.ok"); }
       catch (e) { say("note", "pair.failed", { error: e.message }); }
       state.settingsDirty = true; refresh();
     };
@@ -686,7 +706,7 @@ function candidateCard(tv) {
     status.hidden = false; status.className = "wait";
     status.textContent = t("pair.look");
     try {
-      await api("/api/setup/pair", { cid: tv.cid, name: input.value.trim() || tv.model || t("tv.default") });
+      await api("/api/setup/pair", { cid: tv.cid, name: input.value.trim() || tv.model || t("tv.default") }, TIMEOUT.pair);
       status.className = "ok"; status.textContent = t("pair.ok");
       row.remove();
       $("setupDone").hidden = false;
@@ -729,7 +749,8 @@ function renderTv(d) {
   apps.replaceChildren(...rest.map((a) => {
     const b = document.createElement("button");
     b.className = "b" + (a.name === d.current_app ? " current" : ""); b.textContent = appName(a.alias, a.name);
-    b.onclick = () => act(() => api(`/api/tv/${d.id}/launch`, { app: a.alias }), t("app.opening", { name: b.textContent }));
+    b.onclick = () => act(() => api(`/api/tv/${d.id}/launch`, { app: a.alias }), t("app.opening", { name: b.textContent }),
+      { control: b });
     return b;
   }));
 }
@@ -744,7 +765,7 @@ function renderQuick(d, on) {
     b.disabled = !on;
     if (on && !a) b.title = t("app.missing_title");
     b.onclick = () => a
-      ? act(() => api(`/api/tv/${d.id}/launch`, { app: alias }), t("app.opening", { name: b.textContent }))
+      ? act(() => api(`/api/tv/${d.id}/launch`, { app: alias }), t("app.opening", { name: b.textContent }), { control: b })
       : toast(t("app.missing", { name: b.textContent }));
     return b;
   }));
@@ -806,7 +827,7 @@ async function refresh() {
 
 async function refreshNow() {
   try {
-    const s = await api("/api/status");
+    const s = await api("/api/status", undefined, TIMEOUT.poll);
     state.devices = s.devices; state.quick = s.quick || []; state.cfgError = s.config_error || null;
     if (s.setup && state.setupAuto) { state.setupAuto = false; openSetup(); return; }  // first run: the wizard
     render();
@@ -817,32 +838,48 @@ async function refreshNow() {
 let refreshTimer;
 function refreshSoon(ms) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, ms); }
 
-async function act(fn, okMsg, { refreshAfter = 1200 } = {}) {
+// One command per control at a time (#68): a second tap while the first is still on its way used to send a
+// second command, and POWER is a toggle — a double tap switched the TV off and straight back on. The control
+// is not disabled for the request: render() owns `disabled` for exactly these buttons, and a disabled one
+// never gets the pointerup that stops a volume button held down. So a repeat press is dropped and the
+// control only says it is busy.
+const pending = new Set();  // the controls whose command is on its way
+
+async function act(fn, okMsg, { refreshAfter = 1200, control = null } = {}) {
+  if (control) {
+    if (pending.has(control)) return;
+    pending.add(control);
+    control.setAttribute("aria-busy", "true");
+  }
   buzz();
   try { await fn(); if (okMsg) toast(okMsg); if (refreshAfter) refreshSoon(refreshAfter); }
   catch (e) { toast(e.message); }
+  finally {
+    if (control) { pending.delete(control); control.removeAttribute("aria-busy"); }
+  }
 }
 
 // Plain key presses don't change what the page shows, so no status refresh after them.
-function sendKey(key) {
+function sendKey(key, control) {
   const d = current(); if (!d || d.kind !== "tv") return;
-  act(() => api(`/api/tv/${d.id}/key`, { keys: [key] }), null, { refreshAfter: 0 });
+  act(() => api(`/api/tv/${d.id}/key`, { keys: [key] }), null, { refreshAfter: 0, control });
 }
 
-// Buttons; volume buttons repeat while held.
+// Buttons; volume buttons repeat while held, each repeat through the same guard.
 document.querySelectorAll("[data-key]").forEach((b) => {
   let t1, t2;
   const stop = () => { clearTimeout(t1); clearInterval(t2); };
-  b.addEventListener("click", () => { if (!b.dataset.repeat) sendKey(b.dataset.key); });
+  b.addEventListener("click", () => { if (!b.dataset.repeat) sendKey(b.dataset.key, b); });
   if (b.dataset.repeat) {
-    b.addEventListener("pointerdown", () => { sendKey(b.dataset.key); t1 = setTimeout(() => (t2 = setInterval(() => sendKey(b.dataset.key), 220)), 450); });
+    b.addEventListener("pointerdown", () => { sendKey(b.dataset.key, b); t1 = setTimeout(() => (t2 = setInterval(() => sendKey(b.dataset.key, b), 220)), 450); });
     ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, stop));
   }
 });
 
 $("power").onclick = () => {
   const d = current(); const on = d.online && d.power === "on";
-  act(() => api(`/api/tv/${d.id}/power`, { on: !on }).then((r) => toast(POWER[r.result] ? t(POWER[r.result]) : r.result)));
+  act(() => api(`/api/tv/${d.id}/power`, { on: !on }).then((r) => toast(POWER[r.result] ? t(POWER[r.result]) : r.result)),
+    null, { control: $("power") });
 };
 
 $("textForm").addEventListener("submit", (e) => {
@@ -850,18 +887,18 @@ $("textForm").addEventListener("submit", (e) => {
   const d = current(); const text = $("textIn").value;
   if (!d || !text) return;
   act(() => api(`/api/tv/${d.id}/text`, { text, submit: $("textSubmit").checked })
-    .then(() => { $("textIn").value = ""; }), t("text.sent"), { refreshAfter: 0 });
+    .then(() => { $("textIn").value = ""; }), t("text.sent"), { refreshAfter: 0, control: $("textForm") });
 });
 
 const barVol = $("barVol");
 barVol.addEventListener("input", () => { dragging = true; $("barVolOut").textContent = barVol.value; });
 barVol.addEventListener("change", () => {
   dragging = false; const d = current();
-  act(() => api(`/api/bar/${d.id}/volume`, { level: Number(barVol.value) }));
+  act(() => api(`/api/bar/${d.id}/volume`, { level: Number(barVol.value) }), null, { control: barVol });
 });
-$("barUp").onclick = () => act(() => api(`/api/bar/${current().id}/volume`, { delta: 2 }));
-$("barDown").onclick = () => act(() => api(`/api/bar/${current().id}/volume`, { delta: -2 }));
-$("barMute").onclick = () => act(() => api(`/api/bar/${current().id}/mute`, { muted: null }));
+$("barUp").onclick = () => act(() => api(`/api/bar/${current().id}/volume`, { delta: 2 }), null, { control: $("barUp") });
+$("barDown").onclick = () => act(() => api(`/api/bar/${current().id}/volume`, { delta: -2 }), null, { control: $("barDown") });
+$("barMute").onclick = () => act(() => api(`/api/bar/${current().id}/mute`, { muted: null }), null, { control: $("barMute") });
 
 const KEYMAP = { ArrowUp: "KEY_UP", ArrowDown: "KEY_DOWN", ArrowLeft: "KEY_LEFT", ArrowRight: "KEY_RIGHT",
   Enter: "KEY_ENTER", Backspace: "KEY_RETURN", Escape: "KEY_RETURN", h: "KEY_HOME", "+": "KEY_VOLUP", "-": "KEY_VOLDOWN", m: "KEY_MUTE" };
@@ -871,13 +908,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.closest("button")) return;  // Enter presses the focused button, not the TV
   if ($("tv").hidden) return;  // hotkeys live on the TV screen only, not in the settings, the wizard or the PIN
   const d = current(); if (!d || d.kind !== "tv") return;
-  e.preventDefault(); sendKey(k);
+  e.preventDefault(); sendKey(k, $("tv"));
 });
 
 // Presence: tell the server this page is open, and say bye when it closes. When the remote was
 // started from the desktop shortcut, the server stops after the last page is closed.
 const CLIENT = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-const hello = () => api("/api/hello", { client: CLIENT }).catch(() => {});
+const hello = () => api("/api/hello", { client: CLIENT }, TIMEOUT.poll).catch(() => {});
 hello();
 setInterval(hello, 20000); // keeps going in hidden tabs too (browsers slow it to ~1/min, that's fine)
 window.addEventListener("pagehide", () => {
