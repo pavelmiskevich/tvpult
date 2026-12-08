@@ -153,6 +153,7 @@ class SamsungTv:
         self._apps_refreshing = threading.Lock()  # held while the list is refreshed in the background
         self._last_app: dict[str, str] | None = None  # the app last seen on screen: asked first
         self._scan_at = 0.0  # when every app was last asked
+        self._scan_running = threading.Lock()  # held while every app is asked in the background
         self._identity = _Identity()
         self._arp_fn = discovery.read_arp
         self.switched_off = False  # turned off from the remote: missing on purpose, not searched for
@@ -300,10 +301,16 @@ class SamsungTv:
             return False
         return bool(st and st.get("visible"))
 
-    def current_app(self) -> str | None:
-        """The app on screen. The last one seen is asked first (one request while it stays); the others only
-        every APP_SCAN_SECONDS and all at once — live TV or HDMI shows none of them, and asking each one by one
-        every few seconds was most of the traffic to the TV."""
+    def current_app(self, wait_for_scan: bool = True) -> str | None:
+        """The app on screen. The last one seen is asked first (one request while it stays there).
+
+        The other apps are asked by a scan, no more often than APP_SCAN_SECONDS: live TV or HDMI shows none
+        of them, and asking each one by one every few seconds was most of the traffic to the TV.
+        `wait_for_scan` says whether the caller can wait for it. The command line asks once and prints the
+        answer, so it does. The page polls every five seconds and must not: a TV that answers slowly holds
+        each app for APP_CHECK_TIMEOUT, so a full scan was seconds of a status request that showed nothing
+        (#69). Without waiting, the scan runs in the background and the app it finds comes with the next poll.
+        """
         if self._last_app is not None and self._visible(self._last_app):
             return self._last_app["name"]
         self._last_app = None
@@ -311,15 +318,34 @@ class SamsungTv:
         if now - self._scan_at < APP_SCAN_SECONDS:
             return None
         self._scan_at = now
-        apps = self.installed_apps()
+        apps = self._apps or []
         if not apps:
             return None
+        if wait_for_scan:
+            return self._scan(apps)
+        if self._scan_running.acquire(blocking=False):  # one scan per TV at a time, however many polls ask
+            threading.Thread(
+                target=self._scan_in_background, args=(apps,), daemon=True, name=f"app-scan-{self.cfg.id}"
+            ).start()
+        return None
+
+    def _scan(self, apps: list[dict[str, str]]) -> str | None:
+        """Ask every app which one is on screen; the one that is gets asked first from now on."""
         with ThreadPoolExecutor(max_workers=min(8, len(apps))) as ex:
             seen = list(ex.map(self._visible, apps))
         self._last_app = next((a for a, on in zip(apps, seen, strict=True) if on), None)
         return self._last_app["name"] if self._last_app else None
 
-    def status(self) -> dict[str, Any]:
+    def _scan_in_background(self, apps: list[dict[str, str]]) -> None:
+        try:
+            self._scan(apps)
+        except Exception:  # a background scan must never take anything down
+            log.debug("%s: app scan failed", self.cfg.id, exc_info=True)
+        finally:
+            self._scan_running.release()
+
+    def status(self, wait_for_scan: bool = True) -> dict[str, Any]:
+        """wait_for_scan: see current_app — a status for the page's poll does not wait for a full scan."""
         out: dict[str, Any] = {
             "id": self.cfg.id,
             "kind": "tv",
@@ -350,7 +376,7 @@ class SamsungTv:
             if out["power"] == "on":
                 self.warm_up()
                 out["apps"] = self.installed_apps()
-                out["current_app"] = self.current_app()
+                out["current_app"] = self.current_app(wait_for_scan=wait_for_scan)
         except (requests.RequestException, ValueError) as e:
             out["error"] = str(e)
         return out
@@ -662,7 +688,8 @@ class CastSoundbar:
                     if attempt == 2:
                         raise DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
 
-    def status(self) -> dict[str, Any]:
+    def status(self, wait_for_scan: bool = True) -> dict[str, Any]:
+        """wait_for_scan: nothing to scan here — the shape Home asks every device in (see SamsungTv.status)."""
         out: dict[str, Any] = {
             "id": self.cfg.id,
             "kind": "soundbar",
@@ -1094,11 +1121,14 @@ class Home:
         return dev.online()
 
     # --- status -------------------------------------------------------------------
-    def status(self, rediscover: str = "none") -> list[dict[str, Any]]:
-        """rediscover: 'none' | 'background' (server) | 'wait' (CLI) — what to do about missing devices."""
+    def status(self, rediscover: str = "none", wait_for_scan: bool = True) -> list[dict[str, Any]]:
+        """rediscover: 'none' | 'background' (server) | 'wait' (CLI) — what to do about missing devices.
+
+        wait_for_scan: see SamsungTv.current_app — the page's poll does not wait for a scan of the catalog.
+        """
         devs = self.devices()
         with ThreadPoolExecutor(max_workers=len(devs) or 1) as ex:
-            result = list(ex.map(self._status_of, devs))
+            result = list(ex.map(lambda d: self._status_of(d, wait_for_scan), devs))
         for r in result:
             if r.get("online"):  # here again: start from the first step next time it goes missing
                 self.search_soon(r["id"])
@@ -1115,10 +1145,10 @@ class Home:
         elif missing and rediscover == "wait" and self.relocate():
             self.forget_status()
             with ThreadPoolExecutor(max_workers=len(devs) or 1) as ex:
-                result = list(ex.map(self._status_of, devs))
+                result = list(ex.map(lambda d: self._status_of(d, wait_for_scan), devs))
         return result
 
-    def _status_of(self, dev: SamsungTv | CastSoundbar) -> dict[str, Any]:
+    def _status_of(self, dev: SamsungTv | CastSoundbar, wait_for_scan: bool = True) -> dict[str, Any]:
         """The device's status, asked at most once per STATUS_SECONDS whatever the number of open pages.
 
         Callers arriving while it is being asked wait for that answer instead of asking again, so a slow TV
@@ -1129,7 +1159,7 @@ class Home:
         with snap.lock:
             now = self._clock()
             if snap.result is None or snap.host != dev.host or now - snap.at >= STATUS_SECONDS:
-                snap.result, snap.host = dev.status(), dev.host
+                snap.result, snap.host = dev.status(wait_for_scan), dev.host
                 snap.at = self._clock()
             return snap.result
 

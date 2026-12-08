@@ -498,7 +498,7 @@ class FakeHome:
     config = None
     setup_needed = False
 
-    def status(self, rediscover="none"):
+    def status(self, rediscover="none", wait_for_scan=True):
         return []
 
     def close(self):

@@ -22,7 +22,7 @@ class FakeHome:
     config = None
     setup_needed = False
 
-    def status(self, rediscover="none"):
+    def status(self, rediscover="none", wait_for_scan=True):
         raise RuntimeError("secret detail C:\\Users\\someone\\token-living.txt")
 
     def close(self):

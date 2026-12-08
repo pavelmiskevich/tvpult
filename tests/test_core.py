@@ -148,7 +148,7 @@ class FakeHome:
             raise DeviceError(f"no soundbar '{i}'")
         return self.bars[i]
 
-    def status(self, rediscover="none"):
+    def status(self, rediscover="none", wait_for_scan=True):
         return [{"id": "tv_a", "kind": "tv"}]
 
     def close(self):
