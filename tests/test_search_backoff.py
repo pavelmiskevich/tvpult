@@ -29,7 +29,7 @@ class World:
         )
         home._wall = lambda: self.t
         home._clock = lambda: self.t  # the status snapshot (#33) ages on the same clock
-        home.tvs["living"].status = lambda: {"id": "living", "kind": "tv", "online": self.tv_on}
+        home.tvs["living"].status = lambda wait_for_scan=True: {"id": "living", "kind": "tv", "online": self.tv_on}
         home.relocate_in_background = home._search_for  # synchronous, for the test
         return home
 

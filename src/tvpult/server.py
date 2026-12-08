@@ -67,7 +67,7 @@ def dispatch(home: Home, method: str, path: str, body: dict[str, Any]) -> Any:
     if method == "GET" and path == "/api/status":
         quick = getattr(getattr(home, "config", None), "quick_apps", [])
         out = {
-            "devices": home.status(rediscover="background"),
+            "devices": home.status(rediscover="background", wait_for_scan=False),  # the poll answers now (#69)
             "quick": quick,
             "setup": bool(getattr(home, "setup_needed", False)),
         }

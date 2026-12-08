@@ -5,6 +5,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- The page no longer waits on a search behind the status (#69). While nothing the catalog knows was on screen —
+  live TV or HDMI, which is most evenings — it asked every installed app "are you showing?" inside the status
+  request, up to 17 of them and 1.5 s each: on a TV that answers slowly, most of the five seconds between two
+  polls. The remote showed the old screen and ignored the real one, worst of all when the network was worst. Now
+  the status answers straight away and the question is asked in the background, so the app appears one poll later.
+  The command line, which asks once and prints what it got, still waits for the answer.
 - A button on the remote no longer sends its command twice, and a request that never comes back is no longer
   waited on forever (#68). Each control now carries one command at a time: a second tap while the first is still
   on its way is dropped, so a double tap on POWER switches the TV off once instead of off and straight back on.

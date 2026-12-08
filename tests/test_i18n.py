@@ -158,7 +158,7 @@ def test_serve_on_the_lan_prints_the_pin_line(tmp_path, capsys):
     from tvpult.server import Presence, serve
 
     class QuietHome:
-        def status(self, rediscover="none"):
+        def status(self, rediscover="none", wait_for_scan=True):
             return []
 
         def close(self):
