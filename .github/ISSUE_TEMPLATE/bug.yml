@@ -26,7 +26,8 @@ body:
       label: Log
       description: |
         The end of `tvpult.log` in the data folder (`tvpult paths` shows where), or the command's output.
-        Remove MAC addresses, ids and anything personal.
+        Remove MAC addresses, ids and anything personal. Never paste the contents of a `token-*.txt` file or a
+        line that reads `New token …`: a pairing token is a full remote for your TV.
       render: text
   - type: input
     id: tv

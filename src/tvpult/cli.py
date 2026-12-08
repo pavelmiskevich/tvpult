@@ -551,6 +551,12 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         force=True,
     )
+    # samsungtvws logs every pairing token it gets or saves ("New token …", samsungtvws/connection.py), and
+    # a start from the shortcut writes INFO into tvpult.log — the very file a bug report attaches. A token is
+    # a full remote for the TV, so the library is only heard from WARNING up; --verbose included, since the
+    # point is that the token never reaches the journal. Real troubles (a dropped channel, a refused
+    # connection) are warnings and still come through.
+    logging.getLogger("samsungtvws").setLevel(logging.WARNING)
     if a.cmd == "app":  # started from the shortcut: no console to read, so always keep a log file
         paths.data_dir().mkdir(parents=True, exist_ok=True)
         _trim_log()

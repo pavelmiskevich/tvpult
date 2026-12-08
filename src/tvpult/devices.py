@@ -14,6 +14,7 @@ import contextlib
 import dataclasses
 import ipaddress
 import logging
+import os
 import re
 import secrets
 import socket
@@ -54,6 +55,30 @@ def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
             return True
     except OSError:
         return False
+
+
+def _owner_only(path: Path) -> None:
+    """Make a pairing token readable by its owner alone (#67).
+
+    samsungtvws writes the file with a plain `open(…, "w")`, so a token arrives in whatever mode the umask
+    gives — 0644 on a typical Linux — and every other local user of that computer then holds a full remote
+    for the TV. The path is ours, so the mode is ours to set: before the library is handed it (an older
+    tvpult left it readable), and after a connection, for a token written just now. A file that is not there,
+    or not ours to chmod, is left alone.
+    """
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+def _write_owner_only(path: Path, data: bytes) -> None:
+    """Write a token of our own making, created 0600 so it is never readable by anyone else — a file we
+    write ourselves needn't be open to others even for a moment, unlike one the library creates (#67)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    _owner_only(path)  # the mode was kept from an older file we did not create
 
 
 class DeviceError(TvpultError):
@@ -345,6 +370,7 @@ class SamsungTv:
 
         if self._ws is None:
             paths.data_dir().mkdir(parents=True, exist_ok=True)
+            _owner_only(self.cfg.token_file)  # tightens a token an older version left readable (#67)
             # key_press_delay defaults to 1 s *after every key* in samsungtvws — that
             # was the remote's lag. We space multi-key sequences ourselves instead.
             self._ws = SamsungTVWS(
@@ -376,22 +402,26 @@ class SamsungTv:
                 self._ws = None
             finally:
                 self._lock.release()
+                _owner_only(self.cfg.token_file)  # the TV may have re-issued it while connecting (#67)
 
         threading.Thread(target=go, daemon=True).start()
 
     def _with_remote(self, fn):
         with self._lock:
-            for attempt in (1, 2):
-                try:
-                    return fn(self._remote())
-                except Exception as e:  # dropped socket: reconnect once
-                    log.warning("remote %s failed (attempt %d): %s", self.cfg.id, attempt, e)
-                    if self._ws is not None:
-                        with contextlib.suppress(Exception):
-                            self._ws.close()
-                    self._ws = None
-                    if attempt == 2:
-                        raise DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
+            try:
+                for attempt in (1, 2):
+                    try:
+                        return fn(self._remote())
+                    except Exception as e:  # dropped socket: reconnect once
+                        log.warning("remote %s failed (attempt %d): %s", self.cfg.id, attempt, e)
+                        if self._ws is not None:
+                            with contextlib.suppress(Exception):
+                                self._ws.close()
+                        self._ws = None
+                        if attempt == 2:
+                            raise DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
+            finally:
+                _owner_only(self.cfg.token_file)  # a TV that re-issued the token wrote it the library's way (#67)
 
     def _require_online(self) -> None:
         if not self.online():
@@ -417,6 +447,7 @@ class SamsungTv:
         finally:
             with contextlib.suppress(Exception):
                 tv.close()
+            _owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
         if not self.cfg.token_file.exists():
             raise DeviceError(code="no_token")
 
@@ -918,7 +949,7 @@ class Home:
                 tv.pair(timeout)
             except Exception:
                 if old is not None and not token.exists():
-                    token.write_bytes(old)
+                    _write_owner_only(token, old)  # ours now, not the library's (#67)
                 raise
         return {"id": tv_id, "paired": True}
 

@@ -129,6 +129,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - The sign-in PIN stays out of `tvpult.log` (#54): a windowless (shortcut) launch wrote the LAN line with the
   live PIN to the log the error page asks users to attach; the local page and an interactive console still show
   the PIN.
+- A pairing token stays private (#67). The token is what a TV hands out when it answers "Allow?", and with it
+  every command is available — yet `samsungtvws` logged each new token at INFO, and a shortcut start writes INFO
+  into `tvpult.log`, the very file the bug form asks people to attach. The library is now only heard from
+  WARNING up (also under `--verbose`; a dropped channel is still a warning). A token file is made readable by
+  its owner alone — however it appeared: written by the library, left 0644 by an older version, or put back by
+  a refused repair. Both issue forms now say never to paste a token.
 
 ### Changed
 - Looser lower bounds for the dependencies (`platformdirs>=4.0`, `tomlkit>=0.12`, `pychromecast>=14.0`,
