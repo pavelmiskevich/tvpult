@@ -4,6 +4,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
 ### Fixed
 - The page no longer waits on a search behind the status (#69). While nothing the catalog knows was on screen —
   live TV or HDMI, which is most evenings — it asked every installed app "are you showing?" inside the status

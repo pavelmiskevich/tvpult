@@ -1,6 +1,6 @@
 [project]
 name = "tvpult"
-version = "0.0.1.dev0"
+version = "0.1.0"
 description = "A local remote for Samsung Smart TVs (Tizen): finds the TVs on your network, no cloud. Opens from a desktop shortcut."
 readme = "README.md"
 license = "MIT"
@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 authors = [{ name = "pavelmiskevich" }]
 keywords = ["samsung", "tizen", "smart-tv", "remote", "wake-on-lan", "chromecast"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Web Environment",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: OS Independent",
