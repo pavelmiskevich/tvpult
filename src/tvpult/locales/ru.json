@@ -266,6 +266,7 @@
  "page.text.sent": "Текст отправлен",
  "page.text.submit": "и нажать «Готово»",
  "page.text.title": "Ввести текст на ТВ",
+  "page.timeout": "Ноутбук не ответил за {s} с",
  "page.title": "Пульт",
  "page.tv.cable": "Кабель",
  "page.tv.default": "Телевизор",

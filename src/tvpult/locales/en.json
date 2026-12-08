@@ -266,6 +266,7 @@
  "page.text.sent": "Text sent",
  "page.text.submit": "and press Done",
  "page.text.title": "Type on the TV",
+  "page.timeout": "The computer did not answer in {s} s",
  "page.title": "Remote",
  "page.tv.cable": "Cable",
  "page.tv.default": "TV",
