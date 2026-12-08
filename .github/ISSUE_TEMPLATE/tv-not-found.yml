@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Thanks! The answers below are usually enough to tell why. **Remove MAC addresses and ids** from anything
-        you paste — they identify your devices.
+        you paste — they identify your devices. A pairing token must stay private too: never paste a
+        `token-*.txt` file or a `New token …` log line, either of them is a full remote for your TV.
   - type: input
     id: model
     attributes:
