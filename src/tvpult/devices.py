@@ -579,7 +579,10 @@ class SamsungTv:
             return "woken from standby"
         if not self.cfg.wake_on_lan or not self.cfg.mac:
             raise DeviceError(code="no_wol", name=self.cfg.name)
-        send_wol(self.cfg.mac, self.wol_targets())
+        try:
+            send_wol(self.cfg.mac, self.wol_targets())
+        except OSError as e:
+            raise DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
         self.switched_off = False
         return "wake-on-lan sent"
 
