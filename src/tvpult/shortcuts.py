@@ -1,8 +1,10 @@
-"""The shortcut on Linux and macOS (Windows: `cli._make_shortcut`, a .lnk made by PowerShell).
+"""Desktop shortcuts on Windows (.lnk via IShellLinkW), Linux (.desktop) and macOS (an app bundle).
 
-Linux (and other freedesktop systems): a `.desktop` file in the applications menu, and a copy on the desktop
-when there is one. macOS: a small app bundle in ~/Applications whose executable is a shell script.
-Both run `python -m tvpult app` of the environment tvpult runs in, without a terminal.
+Windows: a `.lnk` on the desktop written directly through the Unicode COM interfaces `IShellLinkW` and
+`IPersistFile` (avoiding `WScript.Shell`, which goes through `IShellLinkA` and replaces non-ANSI characters
+with `?`). Linux (and other freedesktop systems): a `.desktop` file in the applications menu, and a copy on
+the desktop when there is one. macOS: a small app bundle in ~/Applications whose executable is a shell script.
+All three run the Python of the environment tvpult runs in with `-m tvpult app`, without a console or terminal.
 """
 
 from __future__ import annotations
@@ -10,10 +12,13 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
+import uuid
+from functools import cache
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .icon import icns_bytes, png_bytes
+from .icon import icns_bytes, png_bytes, write_icon
 
 BUNDLE_ID = "io.github.pavelmiskevich.tvpult"
 DESKTOP_FILE = "tvpult.desktop"
@@ -138,3 +143,153 @@ def make_mac_app(python: str, args: list[str], name: str, version: str, data_dir
     exe.chmod(0o755)
     data_dir.mkdir(parents=True, exist_ok=True)
     return app
+
+
+@cache
+def _win_com() -> dict:
+    """Lazy Windows COM bindings and GUIDs (kept inside a function so POSIX imports never fail)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+        @classmethod
+        def from_str(cls, text: str) -> GUID:
+            u = uuid.UUID(text)
+            return cls(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+    ole32 = ctypes.WinDLL("ole32")
+    shell32 = ctypes.WinDLL("shell32")
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.POINTER(GUID),
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(GUID),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+    shell32.SHGetKnownFolderPath.argtypes = [
+        ctypes.POINTER(GUID),
+        wintypes.DWORD,
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+    return {
+        "GUID": GUID,
+        "ole32": ole32,
+        "shell32": shell32,
+        "FOLDERID_Desktop": GUID.from_str("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"),
+        "CLSID_ShellLink": GUID.from_str("{00021401-0000-0000-C000-000000000046}"),
+        "IID_IShellLinkW": GUID.from_str("{000214F9-0000-0000-C000-000000000046}"),
+        "IID_IPersistFile": GUID.from_str("{0000010b-0000-0000-C000-000000000046}"),
+    }
+
+
+def _check_hr(hr: int, step: str) -> None:
+    if hr >= 0:
+        return
+    import ctypes
+
+    msg = ctypes.FormatError(hr).strip() or f"0x{hr & 0xFFFFFFFF:08x}"
+    raise OSError(f"{step}: {msg}")
+
+
+def _com_vtable(obj) -> object:
+    import ctypes
+
+    return ctypes.cast(ctypes.c_void_p.from_address(obj.value), ctypes.POINTER(ctypes.c_void_p))
+
+
+def windows_desktop_dir() -> Path:
+    """The user's Desktop folder via SHGetKnownFolderPath(FOLDERID_Desktop)."""
+    import ctypes
+
+    com = _win_com()
+    ptr = ctypes.c_void_p()
+    try:
+        hr = com["shell32"].SHGetKnownFolderPath(ctypes.byref(com["FOLDERID_Desktop"]), 0, None, ctypes.byref(ptr))
+        _check_hr(hr, "SHGetKnownFolderPath")
+        return Path(ctypes.wstring_at(ptr))
+    finally:
+        if ptr.value:
+            com["ole32"].CoTaskMemFree(ptr)
+
+
+def write_windows_lnk(path: Path, target: str, arguments: str, workdir: Path, icon: Path, description: str) -> Path:
+    """Write a Windows .lnk shortcut using IShellLinkW + IPersistFile so Unicode survives in every field."""
+    import ctypes
+    from ctypes import wintypes
+
+    com = _win_com()
+    ole32 = com["ole32"]
+    hr = ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+    need_uninit = hr in (0, 1)
+    if hr < 0 and (hr & 0xFFFFFFFF) != 0x80010106:  # RPC_E_CHANGED_MODE: COM already initialized on this thread
+        _check_hr(hr, "CoInitializeEx")
+    sl = ctypes.c_void_p()
+    pf = ctypes.c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(com["CLSID_ShellLink"]), None, 1, ctypes.byref(com["IID_IShellLinkW"]), ctypes.byref(sl)
+        )
+        _check_hr(hr, "CoCreateInstance(IShellLinkW)")
+        vt = _com_vtable(sl)
+        _check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR)(vt[20])(sl, str(target)), "SetPath"
+        )
+        _check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR)(vt[11])(sl, arguments), "SetArguments"
+        )
+        _check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR)(vt[9])(sl, str(workdir)),
+            "SetWorkingDirectory",
+        )
+        _check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_int)(vt[17])(
+                sl, str(icon), 0
+            ),
+            "SetIconLocation",
+        )
+        _check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR)(vt[7])(sl, description),
+            "SetDescription",
+        )
+        qi = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(com["GUID"]), ctypes.POINTER(ctypes.c_void_p)
+        )(vt[0])
+        _check_hr(qi(sl, ctypes.byref(com["IID_IPersistFile"]), ctypes.byref(pf)), "QueryInterface(IPersistFile)")
+        pvt = _com_vtable(pf)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR, wintypes.BOOL)(pvt[6])
+        _check_hr(save(pf, str(path), True), "IPersistFile.Save")
+        return path
+    finally:
+        release_type = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+        for obj in (pf, sl):
+            if obj.value:
+                release_type(_com_vtable(obj)[2])(obj)
+        if need_uninit:
+            ole32.CoUninitialize()
+
+
+def make_windows_shortcut(
+    target: str, args: list[str], name: str, comment: str, data_dir: Path, desktop_dir: Path
+) -> Path:
+    """Write the icon and `<name>.lnk` into desktop_dir; returns the shortcut path."""
+    icon = data_dir / "tvpult.ico"
+    write_icon(icon)
+    arguments = subprocess.list2cmdline(args)
+    return write_windows_lnk(desktop_dir / f"{name}.lnk", target, arguments, data_dir, icon, comment)

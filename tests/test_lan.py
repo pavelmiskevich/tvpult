@@ -654,21 +654,19 @@ def test_lan_listener_cannot_be_made_without_pin():
 
 
 def test_shortcut_with_lan_adds_the_flag(monkeypatch, tmp_path):
-    from tvpult import cli
+    from tvpult import cli, shortcuts
 
     seen = {}
+    desktop = tmp_path / "Desktop"
     monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
-    monkeypatch.setattr(cli, "shortcut_script", lambda t, a, w, i: seen.setdefault("args", a) and "")
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: desktop)
 
-    class Done(Exception):
-        pass
+    def capture(path, target, arguments, workdir, icon, description):
+        seen["args"] = arguments
+        return path
 
-    def stop(*a, **k):
-        raise Done
-
-    monkeypatch.setattr(cli.subprocess, "run", stop)
-    with pytest.raises(Done):
-        cli._make_shortcut(lan=True, platform="win32")
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
+    cli._make_shortcut(lan=True, platform="win32")
     assert seen["args"] == "-m tvpult app --lan"
 
 

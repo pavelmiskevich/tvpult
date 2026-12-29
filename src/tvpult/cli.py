@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import ipaddress
 import json
@@ -415,7 +414,6 @@ def _make_shortcut(
     because the first remote already holds the default port.
     """
     from . import shortcuts
-    from .icon import write_icon
 
     platform = platform or sys.platform
     target, base = shortcut_target(platform=platform)
@@ -438,53 +436,12 @@ def _make_shortcut(
                 target, tokens, shortcut_name(), t("shortcut.description"), data, apps, desktop
             )
             return [str(p) for p in made]
+        lnk = shortcuts.make_windows_shortcut(
+            target, tokens, shortcut_name(), t("shortcut.description"), data, shortcuts.windows_desktop_dir()
+        )
+        return [str(lnk)]
     except OSError as e:
         raise DeviceError(code="shortcut", detail=str(e)) from e
-    icon = data / "tvpult.ico"
-    write_icon(icon)
-    # the .lnk stores one argument string, parsed like a Windows command line: quote each path as such
-    arguments = subprocess.list2cmdline(tokens)
-    script = shortcut_script(target, arguments, data, icon)
-    # -EncodedCommand (UTF-16LE base64): the Cyrillic name survives; a plain -Command argument
-    # turned it into '?', which Windows refuses in file names.
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    out = run_tool(
-        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], capture_output=True, timeout=30
-    )
-    path = out.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
-    if out.returncode != 0 or not Path(path[0]).is_file():
-        err = out.stderr.decode("utf-8", "replace").strip() or out.stdout.decode("utf-8", "replace").strip()
-        raise DeviceError(code="shortcut", detail=err) if err else DeviceError(code="powershell_silent")
-    return [path[0]]
-
-
-def _ps_quote(value: object) -> str:
-    """A PowerShell single-quoted string literal."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def shortcut_script(target: str, arguments: str, workdir: Path, icon: Path) -> str:
-    """PowerShell that creates the desktop shortcut and prints its path (UTF-8)."""
-    return "\n".join(
-        [
-            "$ErrorActionPreference = 'Stop'",
-            "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
-            "$d = [Environment]::GetFolderPath('Desktop')",
-            f"$p = Join-Path $d {_ps_quote(shortcut_name() + '.lnk')}",
-            # WScript.Shell saves through the ANSI code page, which may lack Cyrillic: save under an
-            # ASCII name, then rename with PowerShell, which handles Unicode names.
-            "$tmp = Join-Path $d 'tvpult-remote.lnk'",
-            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)",
-            f"$s.TargetPath = {_ps_quote(target)}",
-            f"$s.Arguments = {_ps_quote(arguments)}",
-            f"$s.WorkingDirectory = {_ps_quote(workdir)}",
-            f"$s.IconLocation = {_ps_quote(f'{icon},0')}",
-            f"$s.Description = {_ps_quote(t('shortcut.description'))}",
-            "$s.Save()",
-            "Move-Item -LiteralPath $tmp -Destination $p -Force",
-            "Write-Output $p",
-        ]
-    )
 
 
 def main(argv: list[str] | None = None) -> int:

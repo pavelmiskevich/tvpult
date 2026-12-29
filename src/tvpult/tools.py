@@ -1,4 +1,4 @@
-"""Running console programs (arp, tailscale, PowerShell) from tvpult.
+"""Running console programs (arp, tailscale) from tvpult.
 
 From the desktop shortcut tvpult runs under pythonw, a process without a console. Windows then gives every
 console program it starts a console window of its own — redirecting the output doesn't prevent that — so a

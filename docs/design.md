@@ -9,8 +9,8 @@ One Python process: a command line (`tvpult …`) and a small HTTP server with o
 
 | Module | Role |
 |---|---|
-| `cli.py` | commands, server start, shortcut mode, desktop shortcut creation (Windows) |
-| `shortcuts.py` | the shortcut on Linux (`.desktop`) and macOS (an app bundle) |
+| `cli.py` | commands, server start, shortcut mode |
+| `shortcuts.py` | the shortcut on Windows (`.lnk` via `IShellLinkW`), Linux (`.desktop`) and macOS (an app bundle) |
 | `server.py` | the page + JSON API, request guards, presence of open pages |
 | `devices.py` | Samsung TV (REST `:8001`, WebSocket `:8002`), Cast soundbar (`:8009`), identity checks, moving devices |
 | `discovery.py` | which networks to scan, port scan, identification by MAC/UUID, ARP, address book |
@@ -205,13 +205,14 @@ so and a restart picks the new one. A port in use is one line naming it and sugg
 for the shortcut); on Windows the port is taken exclusively, since `SO_REUSEADDR` there would let a second
 server share it. Listeners skip `HTTPServer`'s reverse-DNS lookup of their own address (seconds at start).
 
-The shortcut runs `pythonw -m tvpult app` (no console window). Console programs started from it — `arp`,
-`tailscale`, PowerShell — go through `tools.run_tool` with `CREATE_NO_WINDOW`: otherwise Windows gives each
+The shortcut runs `pythonw -m tvpult app` (no console window). Console programs started from it — `arp` and
+`tailscale` — go through `tools.run_tool` with `CREATE_NO_WINDOW`: otherwise Windows gives each
 its own console window, which flashed once a minute while the remote was open (checked: a console child of
 `pythonw` gets a visible console window without the flag, none with it).
 
-`WScript.Shell` saves shortcuts through the ANSI code page, which may lack the characters of the shortcut's
-name, so it is saved under an ASCII name and renamed in PowerShell.
+On Windows, the `.lnk` shortcut is written directly through the Unicode COM interfaces `IShellLinkW` and
+`IPersistFile` (UTF-16) rather than `WScript.Shell`, which goes through `IShellLinkA` and replaces non-ANSI
+characters in the name, tooltip and paths with `?`.
 
 ## Tests
 

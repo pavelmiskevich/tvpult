@@ -222,13 +222,32 @@ def test_mac_shortcut_quotes_the_given_path_for_the_shell():
     assert " --config '/Users/ann/My Files/devices.toml' app\n" in script
 
 
-def test_windows_arguments_quotes_the_path_for_the_lnk():
-    # the .lnk Arguments field is parsed like a Windows command line, then embedded in a PowerShell literal
-    from tvpult.cli import shortcut_script
+def test_windows_arguments_quotes_the_path_for_the_lnk(tmp_path, monkeypatch):
+    # the .lnk Arguments field is parsed like a Windows command line
+    seen = {}
 
-    arguments = subprocess.list2cmdline(["-m", "tvpult", "--config", r"C:\My Files\devices.toml", "app", "--lan"])
-    s = shortcut_script(r"C:\py\pythonw.exe", arguments, Path(r"C:\Data"), Path(r"C:\Data\tvpult.ico"))
-    assert r"""$s.Arguments = '-m tvpult --config "C:\My Files\devices.toml" app --lan'""" in s
+    def capture(path, target, arguments, workdir, icon, description):
+        seen.update(path=path, target=target, arguments=arguments, workdir=workdir, icon=icon, description=description)
+        return path
+
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
+    data = tmp_path / "Data"
+    desktop = tmp_path / "Desktop"
+    lnk = shortcuts.make_windows_shortcut(
+        r"C:\py\pythonw.exe",
+        ["-m", "tvpult", "--config", r"C:\My Files\devices.toml", "app", "--lan"],
+        "TV Remote",
+        "Remote for TVs",
+        data,
+        desktop,
+    )
+    assert lnk == desktop / "TV Remote.lnk"
+    assert (data / "tvpult.ico").is_file()
+    assert seen["arguments"] == r'-m tvpult --config "C:\My Files\devices.toml" app --lan'
+    assert seen["target"] == r"C:\py\pythonw.exe"
+    assert seen["workdir"] == data
+    assert seen["icon"] == data / "tvpult.ico"
+    assert seen["description"] == "Remote for TVs"
 
 
 def test_make_shortcut_on_linux_carries_the_explicit_paths(home_dir, tmp_path):
@@ -261,24 +280,28 @@ def test_make_shortcut_on_mac_carries_the_explicit_paths(home_dir, tmp_path):
 
 def test_make_shortcut_on_windows_carries_the_explicit_paths(tmp_path, monkeypatch):
     seen = {}
+    desktop = tmp_path / "Desktop"
     monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
-    monkeypatch.setattr(cli, "shortcut_script", lambda t, a, w, i: seen.setdefault("arguments", a) and "")
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: desktop)
 
-    class Done(Exception):
-        pass
+    def capture(path, target, arguments, workdir, icon, description):
+        seen.update(path=path, target=target, arguments=arguments, workdir=workdir, icon=icon, description=description)
+        return path
 
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Done()))
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
     cfg = tmp_path / "My Files" / "devices.toml"
     cfg.parent.mkdir()
     cfg.write_text("", encoding="utf-8")
     data = tmp_path / "My Data"
     data.mkdir()
-    with pytest.raises(Done):
-        cli._make_shortcut(platform="win32", config=cfg, data_dir=data, lan=True)
+    made = cli._make_shortcut(platform="win32", config=cfg, data_dir=data, lan=True)
+    assert made == [str(desktop / "Пульт ТВ.lnk")]
+    assert (data / "tvpult.ico").is_file()
     arguments = seen["arguments"]
     assert arguments.endswith(" app --lan")
     assert arguments.index("--config") < arguments.index("app") and "--data-dir" in arguments
     assert "My Files" in arguments
+    assert seen["description"] == "Пульт для телевизоров и саундбара"
 
 
 def test_make_shortcut_ignores_paths_that_were_not_given(home_dir):
@@ -350,24 +373,23 @@ def test_make_shortcut_on_mac_cd_s_into_an_absolute_folder(home_dir, relative_pr
     assert f"--data-dir '{absolute}'" in script  # the command it execs names the same folder
 
 
-def test_make_shortcut_on_windows_works_in_an_absolute_folder(monkeypatch, relative_profile):
+def test_make_shortcut_on_windows_works_in_an_absolute_folder(tmp_path, monkeypatch, relative_profile):
     seen = {}
+    desktop = tmp_path / "Desktop"
 
-    def capture(target, arguments, workdir, icon):
-        seen.update(arguments=arguments, workdir=workdir, icon=icon)
-        return ""
-
-    class Done(Exception):
-        pass
+    def capture(path, target, arguments, workdir, icon, description):
+        seen.update(arguments=arguments, workdir=workdir, icon=icon, description=description)
+        return path
 
     monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
-    monkeypatch.setattr(cli, "shortcut_script", capture)
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Done()))
-    with pytest.raises(Done):  # the .lnk itself is PowerShell's job
-        cli._make_shortcut(platform="win32", data_dir=relative_profile)
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: desktop)
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
+    made = cli._make_shortcut(platform="win32", data_dir=relative_profile)
     absolute = Path.cwd() / relative_profile
-    assert seen["workdir"] == absolute  # $s.WorkingDirectory, opened from any shortcut location
+    assert made == [str(desktop / "TV Remote.lnk")]
+    assert seen["workdir"] == absolute  # opened from any shortcut location
     assert seen["icon"] == absolute / "tvpult.ico"
+    assert (absolute / "tvpult.ico").is_file()
     assert f'--data-dir "{absolute}"' in seen["arguments"]
 
 
@@ -424,20 +446,131 @@ def test_an_environment_profile_agrees_with_the_windows_folder_and_icon(monkeypa
     monkeypatch.setenv("TVPULT_DATA_DIR", "profile data")
     config.use_paths(None, config.default_paths().data_dir)
     seen = {}
+    desktop = home_dir / "Desktop"
 
-    def capture(target, arguments, workdir, icon):
-        seen.update(arguments=arguments, workdir=workdir, icon=icon)
-        return ""
-
-    class Done(Exception):
-        pass
+    def capture(path, target, arguments, workdir, icon, description):
+        seen.update(arguments=arguments, workdir=workdir, icon=icon, description=description)
+        return path
 
     monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
-    monkeypatch.setattr(cli, "shortcut_script", capture)
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Done()))
-    with pytest.raises(Done):  # the .lnk itself is PowerShell's job
-        cli._make_shortcut(platform="win32")
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: desktop)
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
+    made = cli._make_shortcut(platform="win32")
     absolute = Path.cwd() / "profile data"
+    assert made == [str(desktop / "TV Remote.lnk")]
     assert seen["arguments"].endswith(f'--data-dir "{absolute}" app')  # a space: list2cmdline quotes it
     assert seen["workdir"] == absolute
     assert seen["icon"] == absolute / "tvpult.ico"
+    assert (absolute / "tvpult.ico").is_file()
+
+
+def test_windows_shortcut_oserror_becomes_device_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "shortcut_target", lambda platform=None: ("pythonw.exe", "-m tvpult app"))
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: tmp_path / "Desktop")
+
+    def boom(*a, **k):
+        raise OSError("IPersistFile.Save: disk full")
+
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", boom)
+    with pytest.raises(cli.DeviceError) as e:
+        cli._make_shortcut(platform="win32")
+    assert e.value.code == "shortcut" and "disk full" in str(e.value)
+
+
+def _read_windows_lnk(path: Path) -> dict[str, str]:
+    import ctypes
+    from ctypes import wintypes
+
+    com = shortcuts._win_com()
+    ole32 = com["ole32"]
+    hr = ole32.CoInitializeEx(None, 2)
+    need_uninit = hr in (0, 1)
+    sl = ctypes.c_void_p()
+    pf = ctypes.c_void_p()
+    try:
+        shortcuts._check_hr(
+            ole32.CoCreateInstance(
+                ctypes.byref(com["CLSID_ShellLink"]), None, 1, ctypes.byref(com["IID_IShellLinkW"]), ctypes.byref(sl)
+            ),
+            "CoCreateInstance",
+        )
+        vt = shortcuts._com_vtable(sl)
+        qi = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(com["GUID"]), ctypes.POINTER(ctypes.c_void_p)
+        )(vt[0])
+        shortcuts._check_hr(qi(sl, ctypes.byref(com["IID_IPersistFile"]), ctypes.byref(pf)), "QueryInterface")
+        pvt = shortcuts._com_vtable(pf)
+        load = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD)(pvt[5])
+        shortcuts._check_hr(load(pf, str(path), 0), "IPersistFile.Load")
+        buf = ctypes.create_unicode_buffer(1024)
+        shortcuts._check_hr(
+            ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+            )(vt[3])(sl, buf, 1024, None, 0),
+            "GetPath",
+        )
+        target = buf.value
+        shortcuts._check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int)(vt[10])(sl, buf, 1024),
+            "GetArguments",
+        )
+        arguments = buf.value
+        shortcuts._check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int)(vt[8])(sl, buf, 1024),
+            "GetWorkingDirectory",
+        )
+        workdir = buf.value
+        icon_index = ctypes.c_int()
+        shortcuts._check_hr(
+            ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int, ctypes.POINTER(ctypes.c_int)
+            )(vt[16])(sl, buf, 1024, ctypes.byref(icon_index)),
+            "GetIconLocation",
+        )
+        icon = buf.value
+        shortcuts._check_hr(
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int)(vt[6])(sl, buf, 1024),
+            "GetDescription",
+        )
+        description = buf.value
+        return {
+            "target": target,
+            "arguments": arguments,
+            "workdir": workdir,
+            "icon": icon,
+            "description": description,
+        }
+    finally:
+        release_type = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+        for obj in (pf, sl):
+            if obj.value:
+                release_type(shortcuts._com_vtable(obj)[2])(obj)
+        if need_uninit:
+            ole32.CoUninitialize()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows COM IShellLinkW")
+def test_windows_lnk_preserves_cyrillic_in_description_name_and_paths(tmp_path):
+    """#124: Cyrillic in tooltip, filename and paths survives even on non-Cyrillic ANSI code pages."""
+    data = tmp_path / "O'Neil" / "Кириллица"
+    desktop = tmp_path / "Рабочий стол"
+    cfg = tmp_path / "Настройки" / "devices.toml"
+    target = str(Path(sys.executable))
+    desc = "Пульт для телевизоров и саундбара"
+    args = ["-m", "tvpult", "--config", str(cfg), "app"]
+    lnk = shortcuts.make_windows_shortcut(target, args, "Пульт ТВ", desc, data, desktop)
+    assert lnk == desktop / "Пульт ТВ.lnk" and lnk.is_file()
+    info = _read_windows_lnk(lnk)
+    assert info["description"] == desc
+    assert info["arguments"] == subprocess.list2cmdline(args)
+    assert info["workdir"] == str(data)
+    assert info["icon"] == str(data / "tvpult.ico")
+    assert info["target"] == target
+    raw = lnk.read_bytes()
+    assert desc.encode("utf-16-le") in raw
+    assert b"?\x00?\x00?\x00" not in raw
+    # Overwriting an existing shortcut updates fields cleanly.
+    args_lan = [*args, "--lan"]
+    lnk2 = shortcuts.make_windows_shortcut(target, args_lan, "Пульт ТВ", desc, data, desktop)
+    assert lnk2 == lnk
+    assert _read_windows_lnk(lnk2)["arguments"] == subprocess.list2cmdline(args_lan)

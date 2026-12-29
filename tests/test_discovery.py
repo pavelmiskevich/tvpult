@@ -955,25 +955,31 @@ def test_icon_is_valid_ico(tmp_path):
     assert any(data[62 + i * 4 + 3] for i in range(64 * 64))  # something is drawn
 
 
-# --- desktop shortcut script -----------------------------------------------------------------------------
-def test_shortcut_script_quotes_and_cyrillic():
-    from pathlib import Path
+# --- desktop shortcut (Windows) ---------------------------------------------------------------------------
+def test_windows_shortcut_passes_cyrillic_and_quotes(tmp_path, monkeypatch):
+    from tvpult import shortcuts
+    from tvpult.cli import _make_shortcut, shortcut_name
 
-    from tvpult.cli import shortcut_name, shortcut_script
-
-    s = shortcut_script(
-        r"C:\Users\O'Neil\.venv\Scripts\pythonw.exe",
-        "-m tvpult app",
-        Path(r"C:\Users\O'Neil\AppData\Local\tvpult"),
-        Path(r"C:\Data\tvpult.ico"),
+    seen = {}
+    desktop = tmp_path / "O'Neil" / "Desktop"
+    data = tmp_path / "O'Neil" / "AppData" / "tvpult"
+    monkeypatch.setattr(
+        "tvpult.cli.shortcut_target", lambda platform=None: (r"C:\Users\O'Neil\pythonw.exe", "-m tvpult app")
     )
-    assert "$ErrorActionPreference = 'Stop'" in s  # a failed Save() must not look like success
-    assert "'Пульт ТВ.lnk'" in s and shortcut_name() == "Пульт ТВ"  # tests run in Russian (conftest)
-    assert "$s.Description = 'Пульт для телевизоров и саундбара'" in s
-    assert r"'C:\Users\O''Neil\.venv\Scripts\pythonw.exe'" in s  # apostrophe doubled inside a PowerShell literal
-    assert "$s.Arguments = '-m tvpult app'" in s
-    assert r"$s.WorkingDirectory = 'C:\Users\O''Neil\AppData\Local\tvpult'" in s
-    assert s.strip().endswith("Write-Output $p")
+    monkeypatch.setattr(shortcuts, "windows_desktop_dir", lambda: desktop)
+
+    def capture(path, target, arguments, workdir, icon, description):
+        seen.update(path=path, target=target, arguments=arguments, workdir=workdir, icon=icon, description=description)
+        return path
+
+    monkeypatch.setattr(shortcuts, "write_windows_lnk", capture)
+    made = _make_shortcut(platform="win32", data_dir=data)
+    assert made == [str(desktop / "Пульт ТВ.lnk")] and shortcut_name() == "Пульт ТВ"  # tests run in Russian (conftest)
+    assert seen["description"] == "Пульт для телевизоров и саундбара"
+    assert seen["target"] == r"C:\Users\O'Neil\pythonw.exe"
+    assert seen["workdir"] == data
+    assert seen["icon"] == data / "tvpult.ico" and (data / "tvpult.ico").is_file()
+    assert f"--data-dir {data}" in seen["arguments"]
 
 
 # --- spoofing: a LAN device claiming to be our TV / soundbar ---------------------------------------------------

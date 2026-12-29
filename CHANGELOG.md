@@ -4,6 +4,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Fixed
+- The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
+  and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
+  code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
+
 ## [0.1.0] - 2026-12-08
 
 ### Fixed

@@ -135,7 +135,6 @@
  "err.pin_paused": "sign-in is paused after too many wrong PINs: ask for a new PIN shown on the computer",
  "err.pin_required": "PIN required",
  "err.port_busy": "{address}:{port} is taken by another program — try another port, e.g. --port {other}",
- "err.powershell_silent": "shortcut not created: PowerShell gave no answer",
  "err.search_stale": "this list is out of date: someone searched again in another tab — press \"Search again\"",
  "err.shortcut": "shortcut not created: {detail}",
  "err.text_length": "text must be 1-256 characters",
