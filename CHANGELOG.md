@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Wake-on-LAN now tries every broadcast address when one subnet is unreachable, instead of stopping at the first
+  error (#119). When no packet can be sent at all, `tvpult on` and the power button show a device error instead
+  of a traceback or an HTTP 500.
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
