@@ -852,18 +852,23 @@ class Home:
         self._search = (token, candidates)  # one assignment: a token without its list is never published
         return [{**t, "cid": cid} for cid, t in candidates.items()]
 
-    def setup_pair(self, cid: str, name: str, timeout: float = 45) -> dict[str, Any]:
-        """Pair a candidate from the last scan, then add it to devices.toml (only after the TV said yes).
-
-        An id of an older search is refused (`search_stale`): another page searched meanwhile, and in the
-        list we have now that number is another TV — precisely the one the person didn't choose.
-        """
+    def _candidate_for_pair(self, cid: str) -> dict[str, Any]:
+        """Validate cid against the current search snapshot."""
         token, candidates = self._search  # one search read: the id is checked against the list it came with (#87)
         if _search_of(cid) != token:
             raise DeviceError(code="search_stale" if token else "not_in_search")
         t = candidates.get(cid)
         if t is None:
             raise DeviceError(code="not_in_search")
+        return t
+
+    def setup_pair(self, cid: str, name: str, timeout: float = 45) -> dict[str, Any]:
+        """Pair a candidate from the last scan, then add it to devices.toml (only after the TV said yes).
+
+        An id of an older search is refused (`search_stale`): another page searched meanwhile, and in the
+        list we have now that number is another TV — precisely the one the person didn't choose.
+        """
+        t = self._candidate_for_pair(cid)
         if t["configured"]:
             return {"id": t["configured"], "already": True}
         if not t["confirmed"]:
@@ -873,6 +878,21 @@ class Home:
         if not self._setup_lock.acquire(blocking=False):
             raise DeviceError(code=PAIRING_BUSY)
         try:
+            # Re-check against the current search and configured TVs once the lock is held (#116).
+            t = self._candidate_for_pair(cid)
+            if t["configured"]:
+                return {"id": t["configured"], "already": True}
+            existing = next(
+                (tv_id for tv_id, dev in self.tvs.items() if discovery.normalize_mac(dev.cfg.mac) == t["mac"]),
+                None,
+            )
+            if existing is not None:
+                t["configured"] = existing
+                return {"id": existing, "already": True}
+            if not t["confirmed"]:
+                raise DeviceError(code=t.get("note_code") or "not_confirmed")
+            if self.config_error is not None:
+                raise DeviceError(code="config_broken")
             name = " ".join(name.split())[:40] or t["model"] or "TV"
             tv_id = paths.slugify(name, taken={*self.tvs, *self.bars})
             mac = ":".join(t["mac"][i : i + 2] for i in range(0, 12, 2))
@@ -886,8 +906,11 @@ class Home:
             )
             tv = SamsungTv(cfg, self.config.extra_apps, self.config.wifi_names, self._keep_alive)
             tv.pair(timeout)  # the TV asks "Allow?"; DeviceError if declined / timed out
-            with self._config_lock:
-                paths.add_tv_to_config(cfg)
+            try:
+                self._write_config(paths.add_tv_to_config, cfg)
+            except Exception:
+                tv.cfg.token_file.unlink(missing_ok=True)
+                raise
             self.config.tvs[tv_id] = cfg
             self.tvs[tv_id] = tv
             t["configured"] = tv_id
@@ -937,20 +960,26 @@ class Home:
     def remove_device(self, kind: str, dev_id: str) -> dict[str, Any]:
         """Forget a device: its section in devices.toml, its pairing token and its remembered address."""
         dev = self._device(kind, dev_id)
-        self._write_config(paths.remove_device, kind, dev_id)
-        with contextlib.suppress(Exception):
-            dev.close()
-        if kind == "tv":
-            self.tvs.pop(dev_id, None)
-            self.config.tvs.pop(dev_id, None)
-            dev.cfg.token_file.unlink(missing_ok=True)
-        else:
-            self.bars.pop(dev_id, None)
-            self.config.soundbars.pop(dev_id, None)
-        self._search = ("", {})  # the last search's "already connected" marks are stale now
-        if self.book.hosts.pop(dev_id, None) is not None:
-            with contextlib.suppress(OSError):
-                self.book.save()
+        guard = _try_lock(self._setup_lock, PAIRING_BUSY) if kind == "tv" else contextlib.nullcontext()
+        with guard:
+            self._write_config(paths.remove_device, kind, dev_id)
+            with contextlib.suppress(Exception):
+                dev.close()
+            if kind == "tv":
+                self.tvs.pop(dev_id, None)
+                self.config.tvs.pop(dev_id, None)
+                dev.cfg.token_file.unlink(missing_ok=True)
+            else:
+                self.bars.pop(dev_id, None)
+                self.config.soundbars.pop(dev_id, None)
+            with self._snapshots_lock:
+                self._snapshots.pop(dev_id, None)
+            self._misses.pop(dev_id, None)
+            self._next_search.pop(dev_id, None)
+            self._search = ("", {})  # the last search's "already connected" marks are stale now
+            if self.book.hosts.pop(dev_id, None) is not None:
+                with contextlib.suppress(OSError):
+                    self.book.save()
         return {"removed": dev_id}
 
     def unpair(self, tv_id: str) -> dict[str, Any]:

@@ -300,6 +300,35 @@ def test_settings_need_post():
     assert e.value.status == 404
 
 
+def test_home_remove_clears_caches_and_waits_for_setup_lock(cfg_file, monkeypatch):
+    home = _home()
+    home.status()
+    home._misses["living"] = 3
+    home._next_search["living"] = 999999.0
+    assert "living" in home._snapshots
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow_pair(self, timeout=45):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(SamsungTv, "pair", slow_pair)
+    t = threading.Thread(target=lambda: home.repair("living"))
+    t.start()
+    assert started.wait(5)
+    with pytest.raises(DeviceError) as e:
+        home.remove_device("tv", "living")
+    assert e.value.code == "busy_pairing"
+    release.set()
+    t.join(5)
+
+    assert home.remove_device("tv", "living") == {"removed": "living"}
+    assert "living" not in home._snapshots
+    assert "living" not in home._misses
+    assert "living" not in home._next_search
+
+
 def test_home_without_file_rename_fails_cleanly():
     home = Home(
         Config(
