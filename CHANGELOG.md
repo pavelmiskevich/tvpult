@@ -4,6 +4,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Security
+- Trust-on-first-use TLS certificate pinning for Samsung TVs on port 8002 (#14): tvpult saves the SHA-256 fingerprint
+  of the TV's self-signed certificate in `cert-<id>.sha256` (owner-only) when pairing and verifies it before sending
+  the WebSocket Upgrade containing the pairing token. A changed or unreadable fingerprint refuses commands without
+  retrying until the TV is disconnected and paired again.
+
 ### Fixed
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
