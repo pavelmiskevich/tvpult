@@ -448,3 +448,67 @@ def test_api_pair_validation(body, status, code):
     with pytest.raises(ApiError) as e:
         dispatch(home, "POST", "/api/setup/pair", body)
     assert e.value.status == status and e.value.code == code
+
+
+# --- #116: config write failure, orphan token, and TOCTOU under _setup_lock -----------------------------------
+@pytest.mark.parametrize("exc", [PermissionError(13, "denied"), config.ConfigError(code="config_syntax", detail="bad")])
+def test_setup_pair_config_write_error_cleans_token_and_returns_409(paired, monkeypatch, exc):
+    def fail_add(cfg):
+        raise exc
+
+    monkeypatch.setattr(config, "add_tv_to_config", fail_add)
+    home = _home([_sighting()])
+    cid = _scan(home)[0]
+    with pytest.raises(ApiError) as e:
+        dispatch(home, "POST", "/api/setup/pair", {"cid": cid, "name": "Living"})
+    assert e.value.status == 409 and e.value.code == "config_not_changed"
+    assert not home.tvs
+    assert not (config.data_dir() / "token-living.txt").exists()
+
+
+def test_setup_pair_rechecks_configured_after_acquiring_lock(monkeypatch):
+    home = _home([_sighting()])
+    cid = _scan(home)[0]
+    pair_calls = []
+
+    def fake_pair(self, timeout=45):
+        pair_calls.append(self.cfg.id)
+        self.cfg.token_file.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.token_file.write_text("t", encoding="utf-8")
+
+    monkeypatch.setattr(SamsungTv, "pair", fake_pair)
+    assert home.setup_pair(cid, "Living") == {"id": "living", "already": False}
+
+    # Simulate a concurrent caller that observed t["configured"] == None before the first finished:
+    # the candidate entry is cleared, and setup_pair must still detect the already-configured MAC under lock.
+    token, candidates = home._search
+    home._search = (token, {cid: {**candidates[cid], "configured": None}})
+    assert home.setup_pair(cid, "Living") == {"id": "living", "already": True}
+    assert pair_calls == ["living"]
+    assert list(load_config().tvs) == ["living"]
+
+
+def test_setup_pair_rechecks_search_snapshot_inside_lock(monkeypatch):
+    home = _home([_sighting()])
+    cid = _scan(home)[0]
+    pair_calls = []
+    monkeypatch.setattr(SamsungTv, "pair", lambda self, timeout=45: pair_calls.append(self.cfg.id))
+
+    # Replace _search right as _setup_lock is acquired (simulating a rescan between pre-check and lock).
+    real_lock = home._setup_lock
+
+    class RescanOnAcquire:
+        def acquire(self, blocking=True):
+            ok = real_lock.acquire(blocking=blocking)
+            if ok:
+                home.setup_scan()
+            return ok
+
+        def release(self):
+            real_lock.release()
+
+    home._setup_lock = RescanOnAcquire()
+    with pytest.raises(DeviceError) as e:
+        home.setup_pair(cid, "Living")
+    assert e.value.code == "search_stale"
+    assert pair_calls == []

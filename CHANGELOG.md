@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- `Home.setup_pair()` now wraps config writes in `_write_config()` (returning HTTP 409 `config_not_changed` and
+  cleaning up the freshly created token on failure) and re-checks the search snapshot and configured TVs under
+  `_setup_lock`; `Home.remove_device()` holds `_setup_lock` for TVs and clears per-device status/backoff caches (#116).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
