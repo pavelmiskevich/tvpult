@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Overlapping subnets in `candidate_subnets()` (for example `/24` plus a broader `/22` from `scan_subnets`) are now
+  collapsed to the supernet, and `scan()` / `find_tvs()` deduplicate targets and hosts so TVs are not scanned or
+  listed twice in `find --all` or the setup wizard (#118).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
