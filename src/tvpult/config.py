@@ -12,7 +12,6 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-import shutil
 import stat
 import tomllib
 from collections.abc import Mapping
@@ -65,12 +64,24 @@ def data_dir() -> Path:
 
 
 def init_config(path: Path | None = None) -> bool:
-    """Create the config from the shipped example. False if it already exists (never overwritten)."""
+    """Create the config from the shipped example. False if it already exists (never overwritten).
+
+    The file's own metadata answers "is it there" (#122): on Python 3.14 `exists()` says `False` for a file it may
+    not look at, and the example would be copied over a config that was only locked. The copy itself is made with
+    exclusive creation, so a file that appears meanwhile is never overwritten either.
+    """
     path = path or config_file()
-    if path.exists():
+    try:
+        path.stat()
         return False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(EXAMPLE_CONFIG, path)
+    try:
+        with path.open("xb") as handle:
+            handle.write(EXAMPLE_CONFIG.read_bytes())
+    except FileExistsError:
+        return False
     return True
 
 
@@ -357,7 +368,12 @@ def add_tv_to_config(tv: TvConfig, path: Path | None = None) -> None:
     path = Path(path) if path else config_file()
     if not re.fullmatch(r"[a-z0-9-]{1,32}", tv.id):
         raise ValueError(f"bad device id: {tv.id!r}")
-    before = path.read_text(encoding="utf-8") if path.exists() else None
+    # #122: read the file itself. exists() answers False on Python 3.14 for a file it may not read, and "no file"
+    # here means "write a new one" — over a config that was only locked.
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        before = None
     section = (
         "\n".join(
             [
@@ -408,7 +424,11 @@ def edit_config(change, path: Path | None = None) -> Config:
     import tomlkit
 
     path = Path(path) if path else config_file()
-    doc = tomlkit.parse(path.read_text(encoding="utf-8") if path.exists() else "")
+    try:
+        existing = path.read_text(encoding="utf-8")  # #122: not exists() — a denied file is not an empty one
+    except FileNotFoundError:
+        existing = ""
+    doc = tomlkit.parse(existing)
     change(doc)
     text = tomlkit.dumps(doc)
     result = parse_config(text)  # raises if the result isn't valid: nothing written then

@@ -574,3 +574,20 @@ def test_windows_lnk_preserves_cyrillic_in_description_name_and_paths(tmp_path):
     lnk2 = shortcuts.make_windows_shortcut(target, args_lan, "Пульт ТВ", desc, data, desktop)
     assert lnk2 == lnk
     assert _read_windows_lnk(lnk2)["arguments"] == subprocess.list2cmdline(args_lan)
+
+
+def test_linux_dirs_find_the_desktop_without_is_dir(tmp_path, monkeypatch):
+    """#122: is_dir() differs between Python versions; the folder's own metadata decides."""
+    home = tmp_path / "home"
+    (home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "is_dir", lambda self: False)
+    assert shortcuts.linux_dirs({}, home)[1] == home / "Desktop"
+    real_stat = Path.stat
+
+    def denied(self, *a, **k):
+        if self == home / "Desktop":
+            raise PermissionError(13, "denied")
+        return real_stat(self, *a, **k)
+
+    monkeypatch.setattr(Path, "stat", denied)
+    assert shortcuts.linux_dirs({}, home)[1] is None  # a folder we may not look at is no desktop to write to
