@@ -5,6 +5,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- `fetchJson()` no longer swallows `AbortError` while reading a hanging response body, so a request that times out
+  after headers arrive still reports the localized timeout error instead of returning `{}` (#111).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.

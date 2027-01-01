@@ -59,6 +59,8 @@ def test_the_wait_covers_the_answer_as_well_as_the_headers():
     fetch = _function("fetchJson")
     assert "await r.json()" in fetch  # a body that never arrives is the same hang
     assert fetch.index("await r.json()") < fetch.index("finally")
+    assert ".catch(() => ({}))" not in fetch  # #111: must not swallow AbortError while reading body
+    assert "if (ctrl.signal.aborted) throw e" in fetch
 
 
 def test_a_given_up_request_speaks_the_pages_language():
