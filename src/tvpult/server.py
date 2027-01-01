@@ -601,7 +601,9 @@ def serve(
         # journal; on this computer the page shows it, and an interactive console still gets this line.
         print(t("cli.lan_line", url=lan_url, pin=auth.pin))
     # Devices may have moved since last time: look for any that don't answer where we left them.
-    threading.Thread(target=lambda: home.status(rediscover="wait"), daemon=True).start()
+    # The page polls without waiting for a scan of the catalog (#69), and so does this start: its first status
+    # holds the device's lock, and the first page's poll waits behind it.
+    threading.Thread(target=lambda: home.status(rediscover="wait", wait_for_scan=False), daemon=True).start()
     if on_ready:
         on_ready()
     try:

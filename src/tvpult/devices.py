@@ -251,13 +251,20 @@ class SamsungTv:
         return self._apps
 
     def _probe_apps(self) -> list[dict[str, str]]:
+        """Ask the TV for every catalog id. A network failure ends the probe (#113): each remaining id would wait
+        out its own timeout against a TV that is gone — a minute holding the status lock — and the empty list that
+        came of it was cached for ten minutes, so the buttons went missing after the TV came back. What was not
+        learnt is not remembered: the old list stays, and with none the next ask probes again."""
         found = []
         for alias, ids in app_catalog(self._extra_apps, self.year).items():  # ids seen on this year first
             for app_id in ids:
                 try:
                     st = self._rest(f"applications/{app_id}")
-                except requests.RequestException:
+                except requests.HTTPError:  # the TV answered, and not well for this id: the next one may be fine
                     continue
+                except requests.RequestException:  # no answer at all: the rest would not get one either
+                    log.debug("%s: app probe stopped, the TV does not answer", self.cfg.id, exc_info=True)
+                    return self._apps or []
                 if st:
                     found.append({"alias": alias, "id": app_id, "name": st.get("name") or alias})
                     break

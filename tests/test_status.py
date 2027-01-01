@@ -284,3 +284,84 @@ def test_an_old_app_list_is_refreshed_in_the_background():
 def test_the_page_polls_one_at_a_time():
     page = (devices.paths.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert "if (refreshing) { refreshAgain = true; return; }" in page
+
+
+# --- #113: the app probe stops at a dead network and never caches what it did not learn -------------------------
+def _probing_tv(reply):
+    """A TV whose REST answers come from `reply(app_id, n)`; returns it with the list of ids asked."""
+    tv = SamsungTv(TvConfig(id="living", name="L", host="192.168.1.50"))
+    asked = []
+
+    def rest(path, timeout=3.0):
+        app_id = path.rsplit("/", 1)[1]
+        asked.append(app_id)
+        return reply(app_id, len(asked))
+
+    tv._rest = rest
+    return tv, asked
+
+
+def test_probe_stops_on_the_first_network_failure_and_caches_nothing():
+    import requests
+
+    def dead(app_id, n):
+        raise requests.ConnectTimeout("no answer")
+
+    tv, asked = _probing_tv(dead)
+    assert tv._probe_apps() == []
+    assert len(asked) == 1  # not one timeout for each of the ~20 ids in the catalog
+    assert tv._apps is None and tv._apps_at == 0.0  # the next ask probes again instead of trusting "no apps"
+
+
+def test_a_failed_refresh_keeps_the_last_good_list():
+    import requests
+
+    def dead(app_id, n):
+        raise requests.ConnectionError("gone")
+
+    tv, asked = _probing_tv(dead)
+    old = list(APPS)
+    tv._apps, tv._apps_at = old, 123.0
+    assert tv._probe_apps() == old
+    assert tv._apps is old and tv._apps_at == 123.0  # the TV is back later: the buttons never went missing
+    assert len(asked) == 1
+
+
+def test_an_app_the_tv_refuses_is_skipped_not_taken_for_a_dead_network():
+    import requests
+
+    def reply(app_id, n):
+        if n == 1:
+            raise requests.HTTPError("500 for this one id")
+        return {"name": "Something"}
+
+    tv, asked = _probing_tv(reply)
+    found = tv._probe_apps()
+    assert found and tv._apps == found and tv._apps_at > 0
+    assert len(asked) > 1  # it went on to the other ids
+
+
+def test_the_startup_search_does_not_wait_for_an_app_scan():
+    """The first page's status request waits behind this thread on the device's lock: it must not run a scan."""
+    from tvpult import server
+
+    asked = []
+    done = threading.Event()
+
+    class Home_:
+        def status(self, rediscover="none", wait_for_scan=True):
+            asked.append((rediscover, wait_for_scan))
+            done.set()
+            return []
+
+        def close(self):
+            pass
+
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server.serve(Home_(), ["127.0.0.1"], port, presence=server.Presence(idle_exit=True, startup=-1))
+    assert done.wait(5)
+    assert asked == [("wait", False)]
