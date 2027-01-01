@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -63,7 +64,19 @@ def normalize_mac(mac: str | None) -> str:
 
 
 def normalize_uuid(value: str | None) -> str:
-    return re.sub(r"[^0-9a-f]", "", (value or "").lower())
+    """Normalize a Cast UUID (with optional `urn:uuid:` or `uuid:` prefix) to 32 lowercase hex digits, or ''."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    lower = text.lower()
+    if lower.startswith("urn:uuid:"):
+        text = text[9:]
+    elif lower.startswith("uuid:"):
+        text = text[5:]
+    try:
+        return uuid.UUID(text).hex
+    except ValueError:
+        return ""
 
 
 # --- where to look ----------------------------------------------------------------

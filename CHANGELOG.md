@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Cast UUID validation now strips `urn:uuid:` / `uuid:` prefixes and parses with `uuid.UUID`, so prefixed UDNs match
+  properly (instead of gaining an extra `d`), malformed UUIDs with spaces or stray characters are rejected in
+  `devices.toml`, and valid ones are stored in canonical dashed form (#120).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.

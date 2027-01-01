@@ -15,6 +15,7 @@ import re
 import shutil
 import stat
 import tomllib
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -233,9 +234,10 @@ def _tv(tv_id: str, section: str, v: dict) -> TvConfig:
 
 
 def _soundbar(bar_id: str, section: str, v: dict) -> SoundbarConfig:
-    uuid = _text(v, "uuid", section)
-    if len(normalize_uuid(uuid)) != 32:
-        raise ConfigError(code="config_bad_uuid", where=f"[{section}] uuid", value=uuid)
+    raw_uuid = _text(v, "uuid", section)
+    hexes = normalize_uuid(raw_uuid)
+    if not hexes:
+        raise ConfigError(code="config_bad_uuid", where=f"[{section}] uuid", value=raw_uuid)
     port = v.get("port", 8009)
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ConfigError(code="config_bad_port", where=f"[{section}] port")
@@ -243,7 +245,7 @@ def _soundbar(bar_id: str, section: str, v: dict) -> SoundbarConfig:
         id=bar_id,
         name=_text(v, "name", section, bar_id),
         host=_host(v, section),
-        uuid=uuid,
+        uuid=str(uuid.UUID(hex=hexes)),
         port=port,
         mac=_mac(v, "mac", section),
     )
