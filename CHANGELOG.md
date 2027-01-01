@@ -4,6 +4,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Added
+- Automatic discovery of Google Cast speakers and soundbars via mDNS (`_googlecast._tcp.local.` through `zeroconf`)
+  in the setup wizard (`POST /api/setup/scan` and `POST /api/setup/cast`) and `tvpult find --all` (#13). Discovered
+  devices are verified on their private IPv4 port and require an ARP entry before they can be added to `devices.toml`.
+
 ### Fixed
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI

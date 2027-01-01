@@ -379,6 +379,41 @@ def add_tv_to_config(tv: TvConfig, path: Path | None = None) -> None:
     _replace(path, text)
 
 
+def add_soundbar_to_config(bar: SoundbarConfig, path: Path | None = None) -> None:
+    """Append a [soundbar.<id>] section to devices.toml; everything already there stays untouched."""
+    import uuid as _uuid
+
+    path = Path(path) if path else config_file()
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", bar.id):
+        raise ValueError(f"bad device id: {bar.id!r}")
+    norm_uuid = normalize_uuid(bar.uuid)
+    if len(norm_uuid) != 32:
+        raise ConfigError(code="config_bad_uuid", where=f"[soundbar.{bar.id}] uuid", value=bar.uuid)
+    canonical_uuid = str(_uuid.UUID(hex=norm_uuid))
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        before = None
+    lines = [
+        f"[soundbar.{bar.id}]",
+        f"name = {toml_string(bar.name)}",
+        f"host = {toml_string(bar.host)}",
+        f"uuid = {toml_string(canonical_uuid)}",
+    ]
+    if bar.port != 8009:
+        lines.append(f"port = {bar.port}")
+    if bar.mac:
+        lines.append(f"mac = {toml_string(bar.mac)}")
+    section = "\n".join(lines) + "\n"
+    if before is None:
+        text = "# tvpult devices — written by the setup wizard; safe to edit by hand.\n\n" + section
+    else:
+        text = before + ("" if before.endswith("\n") or not before else "\n") + "\n" + section
+    if parse_config(text).soundbars.get(bar.id) is None:
+        raise ValueError("the new soundbar is missing from the result")
+    _replace(path, text)
+
+
 def _replace(path: Path, text: str) -> None:
     """Write devices.toml in one step: a temporary file next to it, then a rename."""
     path.parent.mkdir(parents=True, exist_ok=True)

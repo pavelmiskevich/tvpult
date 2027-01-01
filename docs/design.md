@@ -144,8 +144,10 @@ If a device doesn't answer at its address, or something else answers there, tvpu
   once when the laptop's own address changed. A TV switched off from the remote isn't searched for at all
   until it shows up again.
 
-SSDP/mDNS discovery was tried first; multicast replies didn't reach the test machine (firewall), while a
-/24 port scan works everywhere.
+SSDP/mDNS discovery was tried first for TVs; multicast replies didn't reach the test machine (firewall), while a
+/24 port scan works everywhere. For Google Cast speakers and soundbars, the setup wizard and `tvpult find --all`
+also browse `_googlecast._tcp.local.` via `zeroconf` (already a dependency of `pychromecast`), verify each host is
+reachable on its private IPv4 port, and confirm an ARP entry before allowing it to be added (`POST /api/setup/cast`).
 
 **Every TV, not only configured ones** (`tvpult find --all`, and `find` with no config): the same networks,
 port 8001 only, each answer identified (model, name, model year from the platform code `22_…` → 2022).

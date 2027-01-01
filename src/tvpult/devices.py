@@ -772,11 +772,17 @@ PAIRING_BUSY = "busy_pairing"  # error code
 # never name a TV of a newer list (where the same number is another TV). Token and list are one snapshot,
 # published together, so the token an id carries is always the token of the list it is checked against (#87).
 CANDIDATE_ID = re.compile(r"c\d{1,4}\.([0-9a-f]{12})")
+CAST_CANDIDATE_ID = re.compile(r"s\d{1,4}\.([0-9a-f]{12})")
 
 
 def _search_of(cid: Any) -> str | None:
     """Which search a candidate id came from (None: an id that was never ours, e.g. the bare `c1`)."""
     m = CANDIDATE_ID.fullmatch(cid) if isinstance(cid, str) else None
+    return m.group(1) if m else None
+
+
+def _cast_search_of(cid: Any) -> str | None:
+    m = CAST_CANDIDATE_ID.fullmatch(cid) if isinstance(cid, str) else None
     return m.group(1) if m else None
 
 
@@ -802,6 +808,7 @@ class Home:
         local_ip_fn=None,
         adapters_fn=None,
         find_tvs_fn=None,
+        find_casts_fn=None,
     ):
         self.config = config
         self.book = discovery.AddressBook.load(book_path or paths.data_dir() / "addresses.json")
@@ -815,6 +822,7 @@ class Home:
         self._local_ip = local_ip_fn or discovery.default_local_ip
         self._adapters = adapters_fn or discovery.adapter_addresses
         self._find_tvs = find_tvs_fn or discovery.find_tvs
+        self._find_casts = find_casts_fn or discovery.find_casts
         self._relocate_lock = threading.Lock()
         self._wall = time.time
         self._misses: dict[str, int] = {}  # device id -> background searches in a row that didn't find it
@@ -825,6 +833,7 @@ class Home:
         self._clock = time.monotonic
         self._keep_alive = keep_alive
         self._search: tuple[str, dict[str, dict[str, Any]]] = ("", {})  # the wizard's last search: token and its list
+        self._cast_search: tuple[str, dict[str, dict[str, Any]]] = ("", {})  # Cast mDNS candidates (#13)
         self._setup_lock = threading.Lock()  # one pairing at a time (wizard and re-pairing)
         self._config_lock = threading.Lock()  # one writer of devices.toml at a time
         # devices.toml couldn't be read (app mode starts anyway and the page shows this); nothing is written then
@@ -851,6 +860,77 @@ class Home:
         candidates = {f"c{i}.{token}": t for i, t in enumerate(found, 1)}  # the token stays this search's own
         self._search = (token, candidates)  # one assignment: a token without its list is never published
         return [{**t, "cid": cid} for cid, t in candidates.items()]
+
+    def scan_casts(self) -> list[dict[str, Any]]:
+        """Every Google Cast speaker/soundbar found via mDNS, configured or not (#13)."""
+        by_uuid = {discovery.normalize_uuid(b.cfg.uuid): b.cfg.id for b in self.bars.values()}
+        out = []
+        for s in self._find_casts():
+            out.append(
+                {
+                    "host": s.host,
+                    "port": s.port,
+                    "uuid": s.uuid,
+                    "name": s.name,
+                    "model": s.model,
+                    "mac": s.mac,
+                    "confirmed": s.confirmed,
+                    "note": s.note,
+                    "note_code": s.note_code,
+                    "configured": by_uuid.get(s.uuid),
+                }
+            )
+        return out
+
+    def setup_scan_casts(self) -> list[dict[str, Any]]:
+        """Find Cast devices for the setup wizard; each gets a candidate id (`s1.<token>`) for setup_add_cast."""
+        found = self.scan_casts()
+        token = secrets.token_hex(6)
+        candidates = {f"s{i}.{token}": c for i, c in enumerate(found, 1)}
+        self._cast_search = (token, candidates)
+        return [{**c, "cid": cid} for cid, c in candidates.items()]
+
+    def setup_add_cast(self, cid: str, name: str) -> dict[str, Any]:
+        """Add an ARP-confirmed Cast candidate from the last scan to devices.toml (#13)."""
+        token, candidates = self._cast_search
+        if _cast_search_of(cid) != token:
+            raise DeviceError(code="search_stale" if token else "not_in_search")
+        c = candidates.get(cid)
+        if c is None:
+            raise DeviceError(code="not_in_search")
+        if c["configured"]:
+            return {"id": c["configured"], "already": True}
+        if not c["confirmed"]:
+            raise DeviceError(code=c.get("note_code") or "not_confirmed")
+        if self.config_error is not None:
+            raise DeviceError(code="config_broken")
+        existing = next(
+            (bar_id for bar_id, dev in self.bars.items() if discovery.normalize_uuid(dev.cfg.uuid) == c["uuid"]),
+            None,
+        )
+        if existing is not None:
+            c["configured"] = existing
+            return {"id": existing, "already": True}
+        clean = " ".join(name.split())[:40] or c["name"] or c["model"] or "Soundbar"
+        bar_id = paths.slugify(clean, taken={*self.tvs, *self.bars})
+        mac = ":".join(c["mac"][i : i + 2] for i in range(0, 12, 2)) if c["mac"] else ""
+        cfg = SoundbarConfig(
+            id=bar_id,
+            name=clean,
+            host=c["host"],
+            uuid=str(uuid.UUID(hex=c["uuid"])),
+            port=c["port"],
+            mac=mac,
+        )
+        self._write_config(paths.add_soundbar_to_config, cfg)
+        bar = CastSoundbar(cfg)
+        self.config.soundbars[bar_id] = cfg
+        self.bars[bar_id] = bar
+        c["configured"] = bar_id
+        self.book.hosts[bar_id] = cfg.host
+        with contextlib.suppress(OSError):
+            self.book.save()
+        return {"id": bar_id, "already": False}
 
     def setup_pair(self, cid: str, name: str, timeout: float = 45) -> dict[str, Any]:
         """Pair a candidate from the last scan, then add it to devices.toml (only after the TV said yes).
@@ -948,6 +1028,7 @@ class Home:
             self.bars.pop(dev_id, None)
             self.config.soundbars.pop(dev_id, None)
         self._search = ("", {})  # the last search's "already connected" marks are stale now
+        self._cast_search = ("", {})
         if self.book.hosts.pop(dev_id, None) is not None:
             with contextlib.suppress(OSError):
                 self.book.save()

@@ -180,7 +180,13 @@ def test_scan_uses_the_real_network():
 def _fake_home_class(sightings):
     class FakeHome(Home):
         def __init__(self, cfg, **kw):
-            super().__init__(cfg, local_ip_fn=lambda: "192.168.1.20", adapters_fn=list, find_tvs_fn=lambda s: sightings)
+            super().__init__(
+                cfg,
+                local_ip_fn=lambda: "192.168.1.20",
+                adapters_fn=list,
+                find_tvs_fn=lambda s: sightings,
+                find_casts_fn=lambda: [],
+            )
 
     return FakeHome
 

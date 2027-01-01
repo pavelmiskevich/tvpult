@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 TV_PORT = 8001
 CAST_PORT = 8009
 CAST_HTTP_PORT = 8008
+CAST_MDNS_TYPE = "_googlecast._tcp.local."
 MAX_SUBNETS = 4
 _PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 # Octets of one or two digits: macOS prints 8c:79:f5:a:1b:2c for 8c:79:f5:0a:1b:2c.
@@ -310,6 +311,142 @@ def identify_cast(host: str, http: requests.Session | None = None) -> str | None
     # #58: an array or a "null" body is a service that isn't a Cast device — skip the host, don't raise
     udn = data.get("ssdp_udn") if isinstance(data, dict) else None
     return normalize_uuid(udn if isinstance(udn, str) else None) or None
+
+
+@dataclass
+class CastSighting:
+    """A Google Cast speaker or soundbar found via mDNS during a scan (#13)."""
+
+    host: str
+    port: int
+    uuid: str  # 32 lowercase hex digits
+    name: str
+    model: str
+    mac: str  # MAC from the laptop's ARP table ('' when unavailable)
+    confirmed: bool  # ARP confirmed an entry for this host
+    note: str = ""
+    note_code: str = ""
+
+
+def _prop_text(props: dict[Any, Any], key: bytes) -> str:
+    raw = props.get(key)
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace").strip()
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def browse_cast_mdns(timeout: float = 2.0) -> list[dict[str, Any]]:
+    """Browse `_googlecast._tcp.local.` via zeroconf and return raw sighting dicts."""
+    try:
+        from zeroconf import IPVersion, ServiceBrowser, Zeroconf
+    except ImportError:
+        return []
+
+    found: list[dict[str, Any]] = []
+
+    class _Listener:
+        def remove_service(self, zc: Any, service_type: str, name: str) -> None:
+            pass
+
+        def update_service(self, zc: Any, service_type: str, name: str) -> None:
+            self.add_service(zc, service_type, name)
+
+        def add_service(self, zc: Any, service_type: str, name: str) -> None:
+            info = zc.get_service_info(service_type, name)
+            if info is None:
+                return
+            try:
+                addrs = info.parsed_scoped_addresses(version=IPVersion.V4Only)
+            except TypeError:
+                addrs = info.parsed_scoped_addresses()
+            host = next((a.split("%", 1)[0] for a in addrs if ":" not in a), None)
+            if not host or not info.port:
+                return
+            props = info.properties or {}
+            found.append(
+                {
+                    "host": host,
+                    "port": int(info.port),
+                    "uuid": _prop_text(props, b"id"),
+                    "name": _prop_text(props, b"fn"),
+                    "model": _prop_text(props, b"md"),
+                }
+            )
+
+    try:
+        zc = Zeroconf()
+    except OSError:
+        log.debug("Cast mDNS browse unavailable", exc_info=True)
+        return []
+    try:
+        ServiceBrowser(zc, CAST_MDNS_TYPE, _Listener())
+        if timeout > 0:
+            time.sleep(timeout)
+    except OSError:
+        log.debug("Cast mDNS browse failed", exc_info=True)
+    finally:
+        zc.close()
+    return found
+
+
+def find_casts(
+    *,
+    browse_fn: Callable[..., list[dict[str, Any]]] | None = None,
+    connect_fn: Callable[[str, int], bool] | None = None,
+    arp_fn: Callable[[], dict[str, str]] | None = None,
+) -> list[CastSighting]:
+    """Find reachable Google Cast devices on the local private network and confirm them via ARP (#13)."""
+    browse_fn = browse_fn or browse_cast_mdns
+    connect_fn = connect_fn or port_open
+    arp_fn = arp_fn or read_arp
+
+    unique: dict[str, dict[str, Any]] = {}
+    for entry in browse_fn():
+        host = entry.get("host")
+        port = entry.get("port")
+        norm_uuid = normalize_uuid(entry.get("uuid") if isinstance(entry.get("uuid"), str) else None)
+        if not isinstance(host, str) or len(norm_uuid) != 32 or norm_uuid in unique:
+            continue
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(host)
+        except ValueError:
+            continue
+        if not is_private_lan(ip):
+            continue
+        if not connect_fn(host, port):
+            continue
+        unique[norm_uuid] = {
+            "host": host,
+            "port": port,
+            "uuid": norm_uuid,
+            "name": entry.get("name") if isinstance(entry.get("name"), str) else "",
+            "model": entry.get("model") if isinstance(entry.get("model"), str) else "",
+        }
+    if not unique:
+        return []
+    arp_by_ip = arp_fn()
+    no_arp = "tv_arp_unavailable" if getattr(arp_by_ip, "available", True) is False else "cast_no_arp"
+    seen: list[CastSighting] = []
+    for item in unique.values():
+        mac = arp_by_ip.get(item["host"], "")
+        confirmed = bool(mac)
+        code = "" if confirmed else no_arp
+        seen.append(
+            CastSighting(
+                item["host"],
+                item["port"],
+                item["uuid"],
+                item["name"],
+                item["model"],
+                mac,
+                confirmed,
+                str(TvpultError(code=code)) if code else "",
+                code,
+            )
+        )
+    return sorted(seen, key=lambda c: ipaddress.IPv4Address(c.host))
 
 
 class ArpTable(dict[str, str]):

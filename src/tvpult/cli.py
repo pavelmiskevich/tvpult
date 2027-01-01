@@ -41,9 +41,9 @@ def shortcut_name() -> str:
     return t("shortcut.name")
 
 
-def _print_sightings(tvs: list[dict]) -> None:
-    """`find --all`: every Samsung TV seen, configured or new; unconfirmed ones with the reason."""
-    if not tvs:
+def _print_sightings(tvs: list[dict], casts: list[dict] | None = None) -> None:
+    """`find --all`: every Samsung TV (and Cast speaker/soundbar) seen, configured or new."""
+    if not tvs and not casts:
         print(t("cli.no_tvs"))
         return
     for tv in tvs:
@@ -53,6 +53,14 @@ def _print_sightings(tvs: list[dict]) -> None:
         note = localized(TvpultError(tv["note"], code=tv.get("note_code") or None))
         mark = "" if tv["confirmed"] else "  ⚠ " + note
         print(f"{tv['host']:<15} {tv['model'] or '?':<16} {year:<5} {mac}  {tv['name']}  [{who}]{mark}")
+    if casts:
+        print(t("cli.find.casts"))
+        for c in casts:
+            who = t("cli.configured_as", id=c["configured"]) if c["configured"] else t("cli.new")
+            mac = ":".join(c["mac"][i : i + 2] for i in range(0, 12, 2)) if c["mac"] else "—"
+            note = localized(TvpultError(c["note"], code=c.get("note_code") or None))
+            mark = "" if c["confirmed"] else "  ⚠ " + note
+            print(f"{c['host']:<15} {c['model'] or '?':<16} {c['port']:<5} {mac}  {c['name']}  [{who}]{mark}")
 
 
 def _print_catalog() -> None:
@@ -620,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "find":
             print(t("cli.find.networks"), ", ".join(str(n) for n in home.subnets()) or "—")
             if a.all or cfg.empty:
-                _print_sightings(home.scan_tvs())
+                _print_sightings(home.scan_tvs(), home.scan_casts())
                 return 0
             found = home.relocate(force=True)
             for d in home.devices():

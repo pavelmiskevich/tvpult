@@ -667,12 +667,13 @@ async function scanTvs() {
   msg.textContent = t("setup.searching");
   list.replaceChildren();
   try {
-    const { tvs } = await api("/api/setup/scan", {});
-    if (!tvs.length) {
+    const { tvs, casts = [] } = await api("/api/setup/scan", {});
+    const total = tvs.length + casts.length;
+    if (!total) {
       msg.textContent = t("setup.none");
     } else {
-      msg.textContent = t("setup.found", { n: tvs.length });
-      list.replaceChildren(...tvs.map(candidateCard));
+      msg.textContent = t("setup.found", { n: total });
+      list.replaceChildren(...tvs.map(candidateCard), ...casts.map(castCandidateCard));
     }
   } catch (e) {
     msg.textContent = t("search.failed", { error: e.message });
@@ -686,6 +687,39 @@ function el(tag, cls, text) {
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;  // always text: names come from the network
   return n;
+}
+
+function castCandidateCard(c) {
+  const card = el("div", "cand");
+  card.append(el("h2", null, c.name || c.model || t("setup.cast_default")));
+  card.append(el("div", "meta", [t("kind.soundbar"), c.model, `${c.host}:${c.port}`].filter(Boolean).join(" · ")));
+  if (c.configured) { card.append(el("div", "ok", t("setup.already"))); return card; }
+  if (!c.confirmed) { card.append(el("div", "note", capital(errText(c.note_code, {}, c.note || t("setup.unconfirmed"))))); return card; }
+  const row = el("div", "row");
+  const input = el("input");
+  input.type = "text"; input.maxLength = 40; input.value = ""; input.placeholder = t("setup.cast_name_ph");
+  input.setAttribute("aria-label", t("setup.cast_name_aria"));
+  const go = el("button", "b primary", t("setup.cast_add"));
+  const status = el("div", "wait");
+  status.hidden = true;
+  go.onclick = async () => {
+    go.disabled = true; input.disabled = true;
+    status.hidden = false; status.className = "wait";
+    try {
+      await api("/api/setup/cast", { cid: c.cid, name: input.value.trim() || c.name || c.model || t("setup.cast_default") });
+      status.className = "ok"; status.textContent = t("setup.cast_added");
+      row.remove();
+      $("setupDone").hidden = false;
+      refreshSoon(300);
+    } catch (e) {
+      status.className = "note"; status.textContent = t("setup.cast_failed", { error: e.message });
+      go.disabled = false; input.disabled = false;
+      if (e.code === "search_stale") $("setupScan").classList.add("primary");
+    }
+  };
+  row.append(input, go);
+  card.append(row, status);
+  return card;
 }
 
 function candidateCard(tv) {

@@ -17,10 +17,12 @@ def no_real_network(monkeypatch):
 
     import requests
     import samsungtvws
+    import zeroconf
 
     monkeypatch.setattr(discovery, "read_arp", boom)
     monkeypatch.setattr(requests.Session, "request", boom)
     monkeypatch.setattr(samsungtvws, "SamsungTVWS", boom)
+    monkeypatch.setattr(zeroconf, "Zeroconf", boom)
 
 
 @pytest.fixture(autouse=True)

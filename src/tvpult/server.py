@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from .auth import LanAuth, SignInError, cookie_token, device_label, set_cookie
 from .catalog import UnknownKey, app_names
 from .config import APP_ALIAS, MAX_QUICK_APPS, SECTIONS, clean_name, config_file, data_dir
-from .devices import CANDIDATE_ID, DeviceError, Home, TextProgress
+from .devices import CANDIDATE_ID, CAST_CANDIDATE_ID, DeviceError, Home, TextProgress
 from .errors import TvpultError
 from .i18n import page_strings, t
 
@@ -77,7 +77,17 @@ def dispatch(home: Home, method: str, path: str, body: dict[str, Any]) -> Any:
     if method != "POST":
         raise ApiError(HTTPStatus.NOT_FOUND, "not_found")
     if path == "/api/setup/scan":
-        return {"tvs": home.setup_scan()}
+        return {"tvs": home.setup_scan(), "casts": home.setup_scan_casts()}
+    if path == "/api/setup/cast":
+        cid, name = body.get("cid"), body.get("name", "")
+        if not isinstance(cid, str) or not CAST_CANDIDATE_ID.fullmatch(cid):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "bad_cid")
+        if not isinstance(name, str) or len(name) > 40:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "bad_name")
+        try:
+            return home.setup_add_cast(cid, name)
+        except DeviceError as e:
+            raise ApiError.from_error(HTTPStatus.CONFLICT, e) from e
     if path == "/api/setup/pair":
         cid, name = body.get("cid"), body.get("name", "")
         if not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid):
