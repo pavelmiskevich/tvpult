@@ -44,6 +44,19 @@ def test_normalize_mac_rejects_junk(raw):
 
 def test_normalize_uuid():
     assert discovery.normalize_uuid("6F1C2A3B-1D2E-4F50-8A6B-00000000BA01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    assert discovery.normalize_uuid("6f1c2a3b1d2e4f508a6b00000000ba01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    assert discovery.normalize_uuid("uuid:6f1c2a3b-1d2e-4f50-8a6b-00000000ba01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    assert discovery.normalize_uuid("UUID:6F1C2A3B-1D2E-4F50-8A6B-00000000BA01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    assert (
+        discovery.normalize_uuid("urn:uuid:6f1c2a3b-1d2e-4f50-8a6b-00000000ba01") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    )
+    assert (
+        discovery.normalize_uuid("  uuid:6f1c2a3b-1d2e-4f50-8a6b-00000000ba01  ") == "6f1c2a3b1d2e4f508a6b00000000ba01"
+    )
+    assert discovery.normalize_uuid("6f1c2a3b 1d2e 4f50 8a6b 00000000ba01") == ""
+    assert discovery.normalize_uuid("6f1c2a3b-1d2e-4f50-8a6b-00000000ba01!") == ""
+    assert discovery.normalize_uuid(None) == ""
+    assert discovery.normalize_uuid("") == ""
 
 
 # --- what one device answers on the search port --------------------------------------
@@ -130,6 +143,8 @@ def test_identify_tv_reads_a_wellformed_answer():
 def test_identify_cast_reads_a_wellformed_answer():
     http = _WebService({"192.0.2.2": {"ssdp_udn": BAR_UUID, "name": "Bar"}})
     assert discovery.identify_cast("192.0.2.2", http=http) == discovery.normalize_uuid(BAR_UUID)
+    http_prefixed = _WebService({"192.0.2.2": {"ssdp_udn": f"uuid:{BAR_UUID}", "name": "Bar"}})
+    assert discovery.identify_cast("192.0.2.2", http=http_prefixed) == discovery.normalize_uuid(BAR_UUID)
 
 
 def test_find_tvs_skips_a_host_with_unexpected_answer_and_keeps_searching():

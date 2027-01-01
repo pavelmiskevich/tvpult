@@ -210,3 +210,35 @@ def test_nothing_is_written_while_the_file_is_broken():
 def test_the_page_has_the_mistake_screen():
     page = (config.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="cfg"' in page and "s.config_error" in page and "errText(e.code, e.params, e.error)" in page
+
+
+# --- #120: Cast UUID validation and canonical form --------------------------------------------------------------
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "6f1c2a3b 1d2e 4f50 8a6b 00000000ba01",
+        "6f1c2a3b-1d2e-4f50-8a6b-00000000ba01!",
+        "uuid:not-a-uuid",
+    ],
+)
+def test_soundbar_rejects_malformed_uuid_that_hex_stripping_used_to_accept(raw):
+    e = _error(BAR.replace("6f1c2a3b-1d2e-4f50-8a6b-00000000ba01", raw))
+    assert e.code == "config_bad_uuid" and e.params["where"] == "[soundbar.bar] uuid"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "6F1C2A3B-1D2E-4F50-8A6B-00000000BA01",
+        "6f1c2a3b1d2e4f508a6b00000000ba01",
+        "uuid:6f1c2a3b-1d2e-4f50-8a6b-00000000ba01",
+        "urn:uuid:6f1c2a3b-1d2e-4f50-8a6b-00000000ba01",
+    ],
+)
+def test_soundbar_normalizes_uuid_to_canonical_dashed_form(raw):
+    import uuid
+
+    cfg = parse_config(BAR.replace("6f1c2a3b-1d2e-4f50-8a6b-00000000ba01", raw))
+    stored = cfg.soundbars["bar"].uuid
+    assert stored == "6f1c2a3b-1d2e-4f50-8a6b-00000000ba01"
+    assert str(uuid.UUID(stored)) == stored
