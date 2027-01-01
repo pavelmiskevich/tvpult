@@ -55,7 +55,7 @@ def test_no_russian_left_in_the_page_script():
 
 def test_every_key_the_code_uses_exists():
     keys = set(strings("en"))
-    for f in SRC.glob("*.py"):
+    for f in SRC.rglob("*.py"):
         text = f.read_text(encoding="utf-8")
         used = set(re.findall(r'\bt\("([a-z_.]+)"', text)) | set(re.findall(r"\bt\('([a-z_.]+)'", text))
         assert used <= keys, (f.name, used - keys)

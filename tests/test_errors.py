@@ -11,7 +11,7 @@ from tvpult.i18n import strings, use_lang
 from tvpult.server import ApiError, dispatch
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "tvpult"
-CODE = {f.name: f.read_text(encoding="utf-8") for f in SRC.glob("*.py")}
+CODE = {f.name: f.read_text(encoding="utf-8") for f in SRC.rglob("*.py")}
 
 
 def _codes_raised() -> set[str]:

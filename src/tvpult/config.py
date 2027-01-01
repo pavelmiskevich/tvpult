@@ -86,6 +86,7 @@ class TvConfig:
     lan_mac: str = ""
     # Apps known to be on this TV that its REST API can't see (2017 sets: org.tizen.*).
     assume_apps: dict[str, str] = field(default_factory=dict)
+    brand: str = "samsung"
 
     @property
     def token_file(self) -> Path:
@@ -220,6 +221,14 @@ def _devices(raw: dict, kind: str):
 
 
 def _tv(tv_id: str, section: str, v: dict) -> TvConfig:
+    from . import drivers
+
+    brand = _text(v, "brand", section, "samsung")
+    known = drivers.brand_ids()
+    if brand not in known:
+        raise ConfigError(
+            code="config_bad_brand", where=f"[{section}] brand", value=brand, brands=", ".join(sorted(known))
+        )
     assume = _table(v.get("assume_apps", {}), f"[{section}] assume_apps")
     return TvConfig(
         id=tv_id,
@@ -229,6 +238,7 @@ def _tv(tv_id: str, section: str, v: dict) -> TvConfig:
         wake_on_lan=_flag(v, "wake_on_lan", section),
         lan_mac=_mac(v, "lan_mac", section),
         assume_apps={a: _text(assume, a, f"{section}.assume_apps") for a in assume},
+        brand=brand,
     )
 
 
@@ -358,18 +368,16 @@ def add_tv_to_config(tv: TvConfig, path: Path | None = None) -> None:
     if not re.fullmatch(r"[a-z0-9-]{1,32}", tv.id):
         raise ValueError(f"bad device id: {tv.id!r}")
     before = path.read_text(encoding="utf-8") if path.exists() else None
-    section = (
-        "\n".join(
-            [
-                f"[tv.{tv.id}]",
-                f"name = {toml_string(tv.name)}",
-                f"host = {toml_string(tv.host)}",
-                f"mac = {toml_string(tv.mac)}",
-                f"wake_on_lan = {'true' if tv.wake_on_lan else 'false'}",
-            ]
-        )
-        + "\n"
-    )
+    lines = [
+        f"[tv.{tv.id}]",
+        f"name = {toml_string(tv.name)}",
+        f"host = {toml_string(tv.host)}",
+        f"mac = {toml_string(tv.mac)}",
+        f"wake_on_lan = {'true' if tv.wake_on_lan else 'false'}",
+    ]
+    if tv.brand != "samsung":
+        lines.append(f"brand = {toml_string(tv.brand)}")
+    section = "\n".join(lines) + "\n"
     if before is None:
         text = "# tvpult devices — written by the setup wizard; safe to edit by hand.\n\n" + section
     else:
