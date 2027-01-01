@@ -545,7 +545,13 @@ def main(argv: list[str] | None = None) -> int:
             print(t("cli.error", error=localized(e)), file=sys.stderr)
             return 1
     if a.cmd == "paths":
-        missing = "" if paths.config_file().exists() else t("cli.paths.missing")
+        try:  # #122: the file's own metadata, not exists() (False for a denied file on Python 3.14)
+            paths.config_file().stat()
+            missing = ""
+        except (FileNotFoundError, NotADirectoryError):
+            missing = t("cli.paths.missing")
+        except OSError:
+            missing = ""  # there, but not for us to look at: loading the config says why
         print(t("cli.paths.config"), paths.config_file(), missing)
         print(t("cli.paths.data"), paths.data_dir())
         return 0

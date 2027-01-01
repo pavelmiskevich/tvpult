@@ -215,3 +215,124 @@ def test_app_mode_with_a_folder_starts_anyway_and_the_page_shows_the_reason(monk
     assert status["config_error"]["file"] == str(tmp_path)
     page = (config.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert "s.config_error" in page  # the page is built to show exactly this
+
+
+# --- #122: the last exists()/is_dir() checks --------------------------------------------------------------------
+def _deny(monkeypatch, target, *names):
+    """Python 3.14 as seen from one file: exists()/is_dir() say False, and any real access to it is refused."""
+    _says_absent(monkeypatch)
+
+    def wrap(name):
+        real = getattr(Path, name)
+
+        def guarded(self, *a, **k):
+            if self == target:
+                raise PermissionError(13, "denied")
+            return real(self, *a, **k)
+
+        monkeypatch.setattr(Path, name, guarded)
+
+    for name in names:
+        wrap(name)
+
+
+LOCKED = '# my notes\n[tv.living]\nname = "Living room"\nhost = "192.168.1.50"\n'
+
+
+def _locked_config():
+    path = config.config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(LOCKED, encoding="utf-8")
+    return path
+
+
+def test_adding_a_tv_never_starts_a_new_file_over_a_denied_one(monkeypatch):
+    path = _locked_config()
+    _deny(monkeypatch, path, "read_text")
+    with pytest.raises(PermissionError):
+        config.add_tv_to_config(config.TvConfig(id="new", name="New", host="192.168.1.51"))
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == LOCKED  # not replaced by a file of one TV
+
+
+def test_editing_the_settings_never_starts_from_an_empty_document(monkeypatch):
+    path = _locked_config()
+    _deny(monkeypatch, path, "read_text")
+    with pytest.raises(PermissionError):
+        config.update_device("tv", "living", name="Other")
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == LOCKED
+
+
+def test_init_never_copies_the_example_over_a_denied_file(monkeypatch):
+    path = _locked_config()
+    _deny(monkeypatch, path, "stat")
+    with pytest.raises(PermissionError):
+        config.init_config(path)
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == LOCKED
+
+
+def test_init_leaves_an_existing_file_alone_even_when_exists_says_no(monkeypatch):
+    path = _locked_config()
+    _says_absent(monkeypatch)
+    assert config.init_config(path) is False
+    assert path.read_text(encoding="utf-8") == LOCKED
+
+
+def test_init_still_creates_a_missing_file(tmp_path):
+    path = tmp_path / "new" / "devices.toml"
+    assert config.init_config(path) is True and path.read_bytes() == config.EXAMPLE_CONFIG.read_bytes()
+    assert config.init_config(path) is False
+
+
+def _home_with_token(text="old"):
+    from tvpult.config import Config, TvConfig
+    from tvpult.devices import Home
+
+    cfg = TvConfig(id="living", name="Living room", host="192.168.1.50")
+    home = Home(Config(tvs={"living": cfg}), local_ip_fn=lambda: None, adapters_fn=list)
+    cfg.token_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg.token_file.write_text(text, encoding="utf-8")
+    return home, cfg.token_file
+
+
+def test_repair_does_not_drop_a_token_it_may_not_read(monkeypatch):
+    from tvpult.devices import DeviceError, SamsungTv
+
+    home, token = _home_with_token()
+    monkeypatch.setattr(SamsungTv, "pair", lambda self, timeout=45: (_ for _ in ()).throw(AssertionError("paired")))
+    _deny(monkeypatch, token, "read_bytes")
+    with pytest.raises(DeviceError) as e:
+        home.repair("living")
+    assert e.value.code == "device_failed"
+    monkeypatch.undo()
+    assert token.read_text(encoding="utf-8") == "old"  # not unlinked on the strength of a False
+
+
+def test_unpair_reports_a_token_that_exists_even_when_exists_says_no(monkeypatch):
+    home, token = _home_with_token()
+    _says_absent(monkeypatch)
+    assert home.unpair("living") == {"id": "living", "unpaired": True}
+    monkeypatch.undo()
+    assert not token.exists()
+
+
+def test_status_says_paired_for_a_token_exists_cannot_see(monkeypatch):
+    home, _ = _home_with_token()
+    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: False)
+    _says_absent(monkeypatch)
+    assert home.tv("living").status()["paired"] is True
+
+
+def test_paths_does_not_call_a_denied_config_missing(monkeypatch, capsys):
+    from tvpult.cli import main
+
+    path = _locked_config()
+    use_lang("en")
+    _says_absent(monkeypatch)
+    assert main(["paths"]) == 0
+    assert "not yet" not in capsys.readouterr().out  # it is there
+    _deny(monkeypatch, path, "stat")
+    assert main(["paths"]) == 0
+    assert "not yet" not in capsys.readouterr().out  # denied is not missing

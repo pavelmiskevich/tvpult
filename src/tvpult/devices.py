@@ -57,6 +57,26 @@ def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _path_exists(path: Path) -> bool:
+    """Is the file there? Asks the file's own metadata (#122): `Path.exists()` says False for a file it may not
+    look at on Python 3.14 (and raises on 3.12/3.13), so a denied file read as an absent one. Only "not found"
+    means absent here; a denial is an OSError the caller sees."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _path_seen(path: Path) -> bool:
+    """Like _path_exists, for a display or a background start where nothing is written on the answer: a file
+    we may not look at counts as not there instead of breaking the status."""
+    try:
+        return _path_exists(path)
+    except OSError:
+        return False
+
+
 def _owner_only(path: Path) -> None:
     """Make a pairing token readable by its owner alone (#67).
 
@@ -353,7 +373,7 @@ class SamsungTv:
             "host": self.host,
             "online": False,
             "power": "off",
-            "paired": self.cfg.token_file.exists(),
+            "paired": _path_seen(self.cfg.token_file),
             "wake_on_lan": self.cfg.wake_on_lan,
             "has_mac": bool(self.cfg.mac),
         }
@@ -414,7 +434,7 @@ class SamsungTv:
 
         Only for paired TVs: on an unpaired one this would pop up the Allow prompt.
         """
-        if not self.keep_alive or self._ws is not None or not self.cfg.token_file.exists():
+        if not self.keep_alive or self._ws is not None or not _path_seen(self.cfg.token_file):
             return
 
         def go():
@@ -474,7 +494,7 @@ class SamsungTv:
             with contextlib.suppress(Exception):
                 tv.close()
             _owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
-        if not self.cfg.token_file.exists():
+        if not _path_exists(self.cfg.token_file):
             raise DeviceError(code="no_token")
 
     def send_keys(self, keys: list[str]) -> list[str]:
@@ -960,8 +980,11 @@ class Home:
             try:
                 tv.close()
             finally:
-                had = tv.cfg.token_file.exists()
-                tv.cfg.token_file.unlink(missing_ok=True)
+                try:
+                    tv.cfg.token_file.unlink()
+                    had = True
+                except FileNotFoundError:
+                    had = False
         return {"id": tv_id, "unpaired": had}
 
     def repair(self, tv_id: str, timeout: float = 45) -> dict[str, Any]:
@@ -969,13 +992,18 @@ class Home:
         tv = self.tv(tv_id)
         with _try_lock(self._setup_lock, PAIRING_BUSY):
             token = tv.cfg.token_file
-            old = token.read_bytes() if token.exists() else None
+            try:
+                old = token.read_bytes()
+            except FileNotFoundError:
+                old = None
+            except OSError as e:  # a token we may not read is not a missing one: nothing is touched (#122)
+                raise DeviceError(code="device_failed", name=tv.cfg.name, detail=e) from e
             tv.close()
             token.unlink(missing_ok=True)
             try:
                 tv.pair(timeout)
             except Exception:
-                if old is not None and not token.exists():
+                if old is not None and not _path_seen(token):
                     _write_owner_only(token, old)  # ours now, not the library's (#67)
                 raise
         return {"id": tv_id, "paired": True}

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import stat
 import subprocess
 import uuid
 from functools import cache
@@ -58,6 +59,14 @@ def desktop_entry(python: str, args: list[str], name: str, comment: str, icon: P
     )
 
 
+def _is_dir(path: Path) -> bool:
+    """A folder, by the path's own metadata (#122) — not `is_dir()`, whose answers differ between Python versions."""
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except OSError:
+        return False
+
+
 def linux_dirs(env: dict[str, str] | None = None, home: Path | None = None) -> tuple[Path, Path | None]:
     """(applications menu folder, desktop folder or None), the XDG way."""
     env = os.environ if env is None else env
@@ -72,7 +81,7 @@ def linux_dirs(env: dict[str, str] | None = None, home: Path | None = None) -> t
                 desktop = Path(m.group(1).replace("$HOME", str(home)))
     except (OSError, UnicodeDecodeError):
         pass
-    if desktop is None or desktop == home or not desktop.is_dir():
+    if desktop is None or desktop == home or not _is_dir(desktop):
         desktop = None
     return data / "applications", desktop
 

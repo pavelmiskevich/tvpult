@@ -5,6 +5,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- A config or token file that is denied, not missing, is no longer mistaken for an absent one (#122). The last
+  `exists()`/`is_dir()` checks — which on Python 3.14 answer `False` for a file they may not look at — now ask the
+  file itself: adding a TV, editing the settings, `tvpult init` and re-pairing used to start a new file or drop the
+  old token over one that was only locked; now they stop with the OS reason and leave it as it is.
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
