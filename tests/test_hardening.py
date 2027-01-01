@@ -134,3 +134,57 @@ def test_volume_wants_a_whole_number_not_true_or_false(body):
     with pytest.raises(ApiError) as e:
         dispatch(home, "POST", "/api/bar/bar/volume", body)
     assert e.value.code == "bad_volume"
+
+
+# --- #115: exceptions outside _handle() return JSON errors instead of dropping the connection ----------------
+def _raw_http(port: int, request_bytes: bytes) -> tuple[int, dict]:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(request_bytes)
+        s.settimeout(5)
+        chunks = []
+        while chunk := s.recv(4096):
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    assert raw, "server closed the connection without an HTTP response"
+    head, _, body = raw.partition(b"\r\n\r\n")
+    status = int(head.splitlines()[0].split()[1])
+    return status, json.loads(body)
+
+
+def test_malformed_host_header_returns_403(base):
+    status, body = _raw_http(
+        base[1],
+        b"GET /api/status HTTP/1.1\r\nHost: [bad\r\nConnection: close\r\n\r\n",
+    )
+    assert (status, body["code"]) == (403, "host_not_allowed")
+
+
+def test_malformed_origin_header_returns_403(base):
+    status, body = _raw_http(
+        base[1],
+        b"POST /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://[bad\r\n"
+        b"X-Tvpult: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    )
+    assert (status, body["code"]) == (403, "forbidden")
+
+
+@pytest.mark.parametrize("method", [b"GET", b"POST"])
+def test_malformed_request_target_returns_400(base, method):
+    extra = b"X-Tvpult: 1\r\nContent-Length: 2\r\n" if method == b"POST" else b""
+    payload = b"{}" if method == b"POST" else b""
+    status, body = _raw_http(
+        base[1],
+        method + b" http://[bad/ HTTP/1.1\r\nHost: 127.0.0.1\r\n" + extra + b"Connection: close\r\n\r\n" + payload,
+    )
+    assert (status, body["code"]) == (400, "bad_request")
+
+
+def test_api_profile_oserror_returns_500_internal(base, monkeypatch):
+    from pathlib import Path
+
+    def boom(self, strict=False):
+        raise OSError("cannot resolve profile path")
+
+    monkeypatch.setattr(Path, "resolve", boom)
+    status, body, _ = _get(base[0] + "/api/profile")
+    assert status == 500 and json.loads(body)["code"] == "internal"

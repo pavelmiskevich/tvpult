@@ -10,6 +10,7 @@ PIN session (see auth.py). Everywhere, two checks stop a random web page in the 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -291,14 +292,20 @@ class Presence:
 def host_allowed(host_header: str | None, allowed: set[str]) -> bool:
     if not host_header:
         return False
-    hostname = urlsplit("//" + host_header).hostname or ""
+    try:
+        hostname = urlsplit("//" + host_header).hostname or ""
+    except ValueError:
+        return False
     return hostname.lower() in allowed
 
 
 def origin_ok(origin: str | None, host_header: str | None) -> bool:
     if origin is None:
         return True
-    return urlsplit(origin).netloc.lower() == (host_header or "").lower()
+    try:
+        return urlsplit(origin).netloc.lower() == (host_header or "").lower()
+    except ValueError:
+        return False
 
 
 I18N_SLOT = b"/*TVPULT_I18N*/null"
@@ -349,6 +356,7 @@ def make_handler(
             log.debug("%s %s", self.address_string(), fmt % args)
 
         def _send(self, status: int, payload: bytes, ctype: str, headers: dict[str, str] | None = None) -> None:
+            self._sent = True
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(payload)))
@@ -403,10 +411,27 @@ def make_handler(
                 "moved": moved,
             }
 
+        def _safe(self, fn) -> None:
+            self._sent = False
+            try:
+                fn()
+            except Exception:  # keep the server alive; the details go to the log, not to the caller
+                log.exception("unhandled error")
+                if not self._sent:
+                    with contextlib.suppress(OSError):
+                        self._err(HTTPStatus.INTERNAL_SERVER_ERROR, "internal")
+
         def do_GET(self):
+            self._safe(self._do_GET)
+
+        def _do_GET(self):
             if not self._guard():
                 return
-            path = urlsplit(self.path).path
+            try:
+                path = urlsplit(self.path).path
+            except ValueError:
+                self._err(HTTPStatus.BAD_REQUEST, "bad_request")
+                return
             if path in ("/", "/index.html"):  # the page holds no secrets: served to everyone allowed in
                 nonce = secrets.token_urlsafe(16)
                 self._send(
@@ -438,6 +463,9 @@ def make_handler(
             self._handle("GET", path, {})
 
         def do_POST(self):
+            self._safe(self._do_POST)
+
+        def _do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -458,7 +486,11 @@ def make_handler(
                 return
             if not self._guard():
                 return
-            path = urlsplit(self.path).path
+            try:
+                path = urlsplit(self.path).path
+            except ValueError:
+                self._err(HTTPStatus.BAD_REQUEST, "bad_request")
+                return
             if path == "/api/bye":
                 # Sent by navigator.sendBeacon on page close, which can't add custom headers.
                 # Safe without X-Tvpult: it only works for a random client id that said hello.

@@ -311,7 +311,7 @@ class LanAuth:
         return token
 
     def valid(self, token: str | None) -> bool:
-        if not token or len(token) != 64:
+        if not isinstance(token, str) or len(token) != 64 or not token.isascii():
             return False
         h = _hash(token)
         cutoff = self._clock() - SESSION_DAYS * 86400
