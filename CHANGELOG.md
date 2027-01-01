@@ -5,6 +5,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Unexpected JSON shapes or non-string fields on port `:8001` no longer crash `SamsungTv` with `AttributeError` or
+  `TypeError` during status checks, identity checks or app probing (#114).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.

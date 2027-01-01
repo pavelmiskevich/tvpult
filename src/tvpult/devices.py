@@ -189,14 +189,20 @@ class SamsungTv:
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        return data if isinstance(data, dict) else None
 
     def info(self) -> dict[str, Any]:
-        data = self._rest("") or {}
-        return data.get("device", {})
+        data = self._rest("")
+        dev = data.get("device") if isinstance(data, dict) else None
+        return dev if isinstance(dev, dict) else {}
 
     def _check_identity(self, dev: dict[str, Any]) -> bool:
-        self.year = discovery.model_year(dev.get("model")) or self.year
+        if not isinstance(dev, dict):
+            dev = {}
+        model = dev.get("model")
+        if isinstance(model, str):
+            self.year = discovery.model_year(model) or self.year
         want = discovery.normalize_mac(self.cfg.mac)
         if not want:
             # Nothing to check the device's own claim against (#55): the address may have moved to
@@ -204,7 +210,8 @@ class SamsungTv:
             log.warning("%s: no MAC configured — identity can't be checked, commands are refused", self.cfg.id)
             self._identity.unverified("tv_mac_missing")
             return False
-        claimed = discovery.normalize_mac(dev.get("wifiMac"))
+        raw_mac = dev.get("wifiMac")
+        claimed = discovery.normalize_mac(raw_mac) if isinstance(raw_mac, str) else ""
         if claimed != want:
             log.warning("%s: %s is a different device (MAC %s)", self.cfg.id, self.host, dev.get("wifiMac"))
             self._identity.wrong(self.host)
@@ -256,10 +263,12 @@ class SamsungTv:
             for app_id in ids:
                 try:
                     st = self._rest(f"applications/{app_id}")
-                except requests.RequestException:
+                except (requests.RequestException, ValueError):
                     continue
-                if st:
-                    found.append({"alias": alias, "id": app_id, "name": st.get("name") or alias})
+                if isinstance(st, dict) and st:
+                    name = st.get("name")
+                    label = name if isinstance(name, str) and name else alias
+                    found.append({"alias": alias, "id": app_id, "name": label})
                     break
         have = {a["alias"] for a in found}
         for alias, app_id in self.cfg.assume_apps.items():
@@ -297,9 +306,9 @@ class SamsungTv:
     def _visible(self, app: dict[str, str]) -> bool:
         try:
             st = self._rest(f"applications/{app['id']}", timeout=APP_CHECK_TIMEOUT)
-        except requests.RequestException:
+        except (requests.RequestException, ValueError):
             return False
-        return bool(st and st.get("visible"))
+        return bool(isinstance(st, dict) and st.get("visible"))
 
     def current_app(self, wait_for_scan: bool = True) -> str | None:
         """The app on screen. The last one seen is asked first (one request while it stays there).
@@ -368,11 +377,13 @@ class SamsungTv:
                     out["wrong_device"] = True
                 return out
             out["online"] = True
-            out["model"] = dev.get("modelName")
+            model = dev.get("modelName")
+            out["model"] = model if isinstance(model, str) else None
             out["network"] = self.network_label(dev)
             out["wired"] = dev.get("networkType") == "wired"  # the page and the CLI say "cable" in their language
             # 2017 sets don't report PowerState; if they answer at all, they're on.
-            out["power"] = dev.get("PowerState", "on")
+            power = dev.get("PowerState", "on")
+            out["power"] = power if isinstance(power, str) else "on"
             if out["power"] == "on":
                 self.warm_up()
                 out["apps"] = self.installed_apps()
@@ -385,7 +396,8 @@ class SamsungTv:
         """'Wi-Fi Home', or the raw access-point MAC when it has no label; '' for a cable (see "wired")."""
         if dev.get("networkType") == "wired":
             return ""
-        bssid = str(dev.get("ssid") or "").lower()
+        ssid = dev.get("ssid")
+        bssid = ssid.lower() if isinstance(ssid, str) else ""
         if not bssid:
             return "Wi-Fi"
         return "Wi-Fi " + self._wifi_names.get(bssid, bssid)
@@ -566,7 +578,8 @@ class SamsungTv:
     def _power_state(self) -> str:
         """What the TV says about its power; a TV that dropped off since online() is just offline."""
         try:
-            return self.info().get("PowerState", "on")
+            power = self.info().get("PowerState", "on")
+            return power if isinstance(power, str) else "on"
         except (requests.RequestException, ValueError) as e:
             raise DeviceError(code="offline", name=self.cfg.name) from e
 

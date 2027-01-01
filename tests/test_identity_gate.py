@@ -241,3 +241,99 @@ def test_the_page_shows_the_missing_confirmation():
     page = (paths.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert page.count("closedText(d,") >= 2  # both renderers (the TV and the soundbar) say why
     assert "d.identity" in page
+
+
+# --- #114: unexpected JSON shapes on port :8001 -----------------------------------------------------------------
+def _http_reply(payload):
+    class Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if isinstance(payload, Exception):
+                raise payload
+            return payload
+
+    class Http:
+        def get(self, url, timeout=None):
+            return Resp()
+
+    return Http()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [1],
+        "text",
+        42,
+        None,
+        {"device": None},
+        {"device": []},
+        {"device": {"model": 2022, "wifiMac": 12345}},
+    ],
+)
+def test_unexpected_json_on_8001_does_not_crash_online_or_status(port_open, payload):
+    tv = _tv(mac=TV_MAC)
+    tv._http = _http_reply(payload)
+    assert tv.online() is False
+    st = tv.status()
+    assert st["online"] is False
+    assert st["wrong_device"] is True
+
+
+def test_non_string_optional_fields_with_valid_mac_keep_tv_online(port_open):
+    tv = _tv(mac=TV_MAC)
+    tv._http = _http_reply(
+        {
+            "device": {
+                "wifiMac": TV_MAC,
+                "model": 2022,
+                "modelName": ["QE65"],
+                "PowerState": 1,
+                "ssid": 12345,
+                "networkType": ["wifi"],
+            }
+        }
+    )
+    tv._probe_apps = lambda: []
+    st = tv.status()
+    assert st["online"] is True
+    assert st["model"] is None
+    assert st["power"] == "on"
+    assert st["network"] == "Wi-Fi"
+    assert st["wired"] is False
+    assert tv._power_state() == "on"
+
+
+def test_home_status_survives_unexpected_json_from_one_tv(port_open):
+    from tvpult.config import Config
+    from tvpult.devices import Home
+
+    cfg = Config(
+        tvs={
+            "bad": TvConfig(id="bad", name="Bad", host="192.0.2.10", mac=TV_MAC),
+            "good": TvConfig(id="good", name="Good", host="192.0.2.11", mac=OTHER_MAC),
+        }
+    )
+    home = Home(cfg, local_ip_fn=lambda: None, adapters_fn=list)
+    home.tvs["bad"]._http = _http_reply([1])
+    home.tvs["good"]._http = _http_reply({"device": {"wifiMac": OTHER_MAC, "PowerState": "standby"}})
+    home.tvs["good"]._arp_fn = lambda: {"192.0.2.11": discovery.normalize_mac(OTHER_MAC)}
+    results = {d["id"]: d for d in home.status()}
+    assert results["bad"]["online"] is False and results["bad"]["wrong_device"] is True
+    assert results["good"]["online"] is True and results["good"]["power"] == "standby"
+
+
+@pytest.mark.parametrize("payload", [[1], ValueError("bad json"), {"name": 123}])
+def test_probe_apps_and_visible_survive_unexpected_json(payload):
+    tv = _tv(mac=TV_MAC)
+    tv._http = _http_reply(payload)
+    apps = tv._probe_apps()
+    if isinstance(payload, dict):
+        assert apps and all(isinstance(a["name"], str) and a["name"] for a in apps)
+    else:
+        assert apps == []
+    assert tv._visible({"id": "1", "name": "YouTube"}) is False
