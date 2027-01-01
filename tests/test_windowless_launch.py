@@ -134,3 +134,43 @@ def test_windowless_bad_port_without_a_writeable_log_keeps_code_two(monkeypatch,
     monkeypatch.setattr(server, "serve", _no_server)
     assert cli.main(["--no-browser", "--data-dir", str(holder), "app", "--port", "0"]) == 2
     assert holder.read_text(encoding="utf-8") == "x"  # the write that could not happen left no mess behind
+
+
+def test_windowless_app_logs_startup_line_once_without_extra_file_handler(
+    monkeypatch, app_from_the_shortcut, serve_returns_at_once
+):
+    """#121: _windowless_output() already sends stderr into tvpult.log, so app mode must not attach a FileHandler."""
+    monkeypatch.setattr(sys, "stdout", None, raising=False)
+    monkeypatch.setattr(sys, "stderr", None, raising=False)
+    journal_stream = None
+    try:
+        assert cli.main(["--no-browser", "app"]) == 0
+        journal_stream = sys.stdout
+        extra_handlers = [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]
+    finally:
+        _let_go_of_the_log()
+        if journal_stream is not None:
+            journal_stream.close()
+    assert extra_handlers == []
+    journal = cli.log_file().read_text(encoding="utf-8")
+    assert journal.count("tvpult app starting (port 8765)") == 1
+
+
+def test_windowless_app_trims_oversized_log_cleanly(monkeypatch, app_from_the_shortcut, serve_returns_at_once):
+    """#121: without a second FileHandler or open handle blocking unlink(), an oversized log starts fresh."""
+    log_path = cli.log_file()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("x" * (cli.LOG_MAX_BYTES + 100), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", None, raising=False)
+    monkeypatch.setattr(sys, "stderr", None, raising=False)
+    journal_stream = None
+    try:
+        assert cli.main(["--no-browser", "app"]) == 0
+        journal_stream = sys.stdout
+    finally:
+        _let_go_of_the_log()
+        if journal_stream is not None:
+            journal_stream.close()
+    journal = log_path.read_text(encoding="utf-8")
+    assert len(journal) < cli.LOG_MAX_BYTES
+    assert journal.count("tvpult app starting (port 8765)") == 1

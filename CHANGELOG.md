@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Windowless `tvpult app` launches (such as the Windows desktop shortcut via `pythonw`) no longer attach a second
+  `FileHandler` to `tvpult.log` when `sys.stderr` is already redirected there, so each log line is written once and
+  log trimming is no longer blocked by an extra open handle (#121).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
