@@ -228,3 +228,13 @@ def test_cli_find_nothing_found_explains(monkeypatch, capsys, lang, text):
     monkeypatch.setattr(cli, "Home", _fake_home_class([]))
     assert cli.main(["find"]) == 0
     assert text in capsys.readouterr().out
+
+
+def test_find_tvs_deduplicates_overlapping_subnets_and_hosts():
+    found = find_tvs(
+        [N("192.168.1.0/24"), N("192.168.0.0/22")],
+        scan_fn=lambda subnets, p: [("192.168.1.50", 8001), ("192.168.1.50", 8001)],
+        identify_tv_fn=lambda h: _ident(TV_A),
+        arp_fn=lambda: {"192.168.1.50": normalize_mac(TV_A)},
+    )
+    assert [t.host for t in found] == ["192.168.1.50"]

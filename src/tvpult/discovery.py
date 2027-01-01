@@ -137,7 +137,14 @@ def candidate_subnets(
     nets: list[ipaddress.IPv4Network] = []
 
     def add(net: ipaddress.IPv4Network) -> None:
-        if len(nets) < MAX_SUBNETS and not any(net.subnet_of(n) for n in nets):
+        if any(net.subnet_of(n) for n in nets):
+            return
+        covered = [i for i, n in enumerate(nets) if n.subnet_of(net)]
+        if covered:
+            first = covered[0]
+            nets[:] = [n for n in nets if not n.subnet_of(net)]
+            nets.insert(first, net)
+        elif len(nets) < MAX_SUBNETS:
             nets.append(net)
 
     def private(value: str | None) -> str | None:
@@ -185,7 +192,7 @@ def scan(
     workers: int = 128,
 ) -> list[tuple[str, int]]:
     """Every (host, port) in the subnets that accepts a TCP connection."""
-    targets = [(str(h), p) for net in subnets for h in net.hosts() for p in ports]
+    targets = list(dict.fromkeys((str(h), p) for net in subnets for h in net.hosts() for p in ports))
     if not targets:
         return []
     with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as ex:
@@ -268,7 +275,7 @@ def find_tvs(
     scan_fn = scan_fn or scan
     identify_tv_fn = identify_tv_fn or identify_tv
     arp_fn = arp_fn or read_arp
-    hosts = [h for h, p in scan_fn(subnets, (TV_PORT,)) if p == TV_PORT]
+    hosts = list(dict.fromkeys(h for h, p in scan_fn(subnets, (TV_PORT,)) if p == TV_PORT))
     if not hosts:
         return []
     arp_by_ip = arp_fn()

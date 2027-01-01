@@ -257,6 +257,20 @@ def test_scan_nothing_to_do():
     assert discovery.scan([], (8001,)) == []
 
 
+def test_overlapping_subnets_deduplicated_in_candidates_and_scan():
+    N = ipaddress.IPv4Network
+    nets = candidate_subnets(["192.168.1.20"], [], extra=["192.168.0.0/22"], adapters=[("192.168.1.20", 24)])
+    assert nets == [N("192.168.0.0/22")]
+    # When a narrower subnet is placed alongside a supernet directly, scan() still probes each (host, port) once.
+    probed = []
+    discovery.scan(
+        [N("192.168.1.0/30"), N("192.168.1.0/29")],
+        (8001,),
+        connect=lambda h, p: probed.append((h, p)) or False,
+    )
+    assert len(probed) == len(set(probed))
+
+
 # --- ARP ----------------------------------------------------------------------------------------
 WINDOWS_ARP = """
 Interface: 192.168.1.20 --- 0x9
