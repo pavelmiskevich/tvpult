@@ -5,6 +5,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- Holding the volume `+` / `−` buttons on the remote page now repeats the command as intended: boolean `data-repeat`
+  has an empty string in `dataset.repeat` (falsy in JavaScript), so the handler now checks `"repeat" in b.dataset`,
+  preserves keyboard activation (`Enter`/`Space`), ignores non-primary buttons, resets timers on re-press, and stops
+  on `lostpointercapture`, window `blur` or when the button becomes disabled (#110).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.

@@ -867,12 +867,24 @@ function sendKey(key, control) {
 
 // Buttons; volume buttons repeat while held, each repeat through the same guard.
 document.querySelectorAll("[data-key]").forEach((b) => {
+  const repeats = "repeat" in b.dataset;
   let t1, t2;
-  const stop = () => { clearTimeout(t1); clearInterval(t2); };
-  b.addEventListener("click", () => { if (!b.dataset.repeat) sendKey(b.dataset.key, b); });
-  if (b.dataset.repeat) {
-    b.addEventListener("pointerdown", () => { sendKey(b.dataset.key, b); t1 = setTimeout(() => (t2 = setInterval(() => sendKey(b.dataset.key, b), 220)), 450); });
-    ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, stop));
+  const stop = () => { clearTimeout(t1); clearInterval(t2); t1 = t2 = undefined; };
+  b.addEventListener("click", (e) => { if (!repeats || e.detail === 0) sendKey(b.dataset.key, b); });
+  if (repeats) {
+    b.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || b.disabled) return;
+      stop();
+      sendKey(b.dataset.key, b);
+      t1 = setTimeout(() => {
+        t2 = setInterval(() => {
+          if (b.disabled) { stop(); return; }
+          sendKey(b.dataset.key, b);
+        }, 220);
+      }, 450);
+    });
+    ["pointerup", "pointerleave", "pointercancel", "lostpointercapture"].forEach((ev) => b.addEventListener(ev, stop));
+    window.addEventListener("blur", stop);
   }
 });
 

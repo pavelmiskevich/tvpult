@@ -136,3 +136,18 @@ def test_a_held_button_repeats_only_as_fast_as_the_tv_answers():
     loop = PAGE[PAGE.index('document.querySelectorAll("[data-key]")') : PAGE.index('$("power").onclick')]
     # the click, the first press of a held button, and every repeat while it is held
     assert loop.count("sendKey(b.dataset.key, b)") == 3
+
+
+def test_repeat_attribute_presence_and_edge_cases():
+    """#110: boolean data-repeat has dataset.repeat === '' (falsy); check presence and guard keyboard/pointer edges."""
+    loop = PAGE[PAGE.index('document.querySelectorAll("[data-key]")') : PAGE.index('$("power").onclick')]
+    assert "if (b.dataset.repeat)" not in loop
+    assert "if (!b.dataset.repeat)" not in loop
+    assert '"repeat" in b.dataset' in loop
+    assert "e.detail === 0" in loop  # keyboard Enter/Space still triggers click
+    assert "e.button !== 0" in loop  # ignore non-primary mouse buttons
+    assert "b.disabled" in loop  # do not start/continue repeating while disabled
+    assert "lostpointercapture" in loop
+    assert 'window.addEventListener("blur", stop)' in loop
+    pointerdown = loop[loop.index('"pointerdown"') :]
+    assert pointerdown.index("stop()") < pointerdown.index("setTimeout")  # prevent leaked interval on re-press
