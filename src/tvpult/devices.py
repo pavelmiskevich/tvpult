@@ -788,6 +788,7 @@ class _Snapshot:
         self.result: dict[str, Any] | None = None
         self.host = ""
         self.at = 0.0
+        self.gen = 0
 
 
 class Home:
@@ -1158,16 +1159,23 @@ class Home:
             snap = self._snapshots.setdefault(dev.cfg.id, _Snapshot())
         with snap.lock:
             now = self._clock()
-            if snap.result is None or snap.host != dev.host or now - snap.at >= STATUS_SECONDS:
-                snap.result, snap.host = dev.status(wait_for_scan), dev.host
-                snap.at = self._clock()
-            return snap.result
+            with self._snapshots_lock:
+                result, gen, host, at = snap.result, snap.gen, snap.host, snap.at
+            if result is None or host != dev.host or now - at >= STATUS_SECONDS:
+                dev_host = dev.host
+                result = dev.status(wait_for_scan)
+                at = self._clock()
+                with self._snapshots_lock:
+                    if snap.gen == gen:
+                        snap.result, snap.host, snap.at = result, dev_host, at
+            return result
 
     def forget_status(self, dev_id: str | None = None) -> None:
         """After an action or a change: the next status asks the device again."""
         with self._snapshots_lock:
             for key, snap in self._snapshots.items():
                 if dev_id is None or key == dev_id:
+                    snap.gen += 1
                     snap.result = None
 
     def close(self) -> None:
