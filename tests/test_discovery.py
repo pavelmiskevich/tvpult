@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import struct
+import threading
 from dataclasses import replace
 
 import pytest
@@ -1111,3 +1112,99 @@ def test_arp_mac_lookup():
     assert discovery.arp_mac("192.168.1.99", lambda: table) == ""
     assert discovery.mac_confirmed("192.168.1.50", TV_A_MAC, lambda: table)
     assert not discovery.mac_confirmed("192.168.1.50", "", lambda: table)
+
+
+# --- #117: AddressBook thread safety, unique temp file, and Windows os.replace retry --------------------------
+def test_addressbook_save_uses_unique_temp_retries_and_cleans_up(tmp_path, monkeypatch):
+    import os
+
+    book_path = tmp_path / "addresses.json"
+    book = discovery.AddressBook(book_path, {"tv1": "192.168.1.50"}, 100.0)
+    seen_tmps = []
+    real_replace = os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        seen_tmps.append(str(src))
+        if attempts == 1:
+            raise PermissionError(5, "locked")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(discovery.os, "replace", flaky_replace)
+    monkeypatch.setattr(discovery.time, "sleep", lambda _: None)
+    book.save()
+    assert attempts == 2
+    assert seen_tmps[0] != str(book_path.with_suffix(".tmp"))
+    assert discovery.AddressBook.load(book_path).hosts == {"tv1": "192.168.1.50"}
+    assert not list(tmp_path.glob("*.tmp"))
+
+    def always_locked(src, dst):
+        raise PermissionError(5, "locked")
+
+    monkeypatch.setattr(discovery.os, "replace", always_locked)
+    with pytest.raises(PermissionError):
+        book.save()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_addressbook_concurrent_saves_use_distinct_temp_files(tmp_path, monkeypatch):
+    book_path = tmp_path / "addresses.json"
+    book = discovery.AddressBook(book_path, {"tv1": "192.168.1.50"}, 100.0)
+    errors = []
+    tmps = []
+    tmps_lock = threading.Lock()
+    real_mkstemp = discovery.tempfile.mkstemp
+
+    def record_mkstemp(*a, **k):
+        fd, name = real_mkstemp(*a, **k)
+        with tmps_lock:
+            tmps.append(name)
+        return fd, name
+
+    monkeypatch.setattr(discovery.tempfile, "mkstemp", record_mkstemp)
+
+    def writer(idx: int):
+        try:
+            for j in range(15):
+                book.hosts[f"tv-{idx}-{j}"] = "192.168.1.50"
+                book.save()
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(10)
+    assert errors == []
+    assert len(tmps) == 60 and len(set(tmps)) == 60  # one unique temp file per save
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_home_relocate_and_book_updates_hold_book_lock(tmp_path, monkeypatch):
+    cfg = Config(tvs={"tv1": TvConfig(id="tv1", name="TV", host="192.168.1.50", mac=TV_A_MAC)})
+    home = Home(
+        cfg,
+        book_path=tmp_path / "addresses.json",
+        local_ip_fn=lambda: None,
+        adapters_fn=list,
+        locate_fn=lambda wanted, subnets, hints=None: {},
+    )
+    assert hasattr(home, "_book_lock")
+    # Save must not run while another thread holds _book_lock.
+    acquired = threading.Event()
+    done = threading.Event()
+
+    def run_relocate():
+        home.relocate(force=True)
+        done.set()
+
+    with home._book_lock:
+        t = threading.Thread(target=run_relocate)
+        t.start()
+        acquired.wait(0.1)
+        assert not done.is_set()
+    t.join(5)
+    assert done.is_set()

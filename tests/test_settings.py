@@ -300,6 +300,39 @@ def test_settings_need_post():
     assert e.value.status == 404
 
 
+def test_config_replace_uses_unique_temp_retries_and_cleans_up(tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "devices.toml"
+    seen_tmps = []
+    attempts = 0
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        seen_tmps.append(str(src))
+        if attempts == 1:
+            raise PermissionError(5, "locked")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(config.os, "replace", flaky_replace)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    config._replace(path, '[tv.a]\nhost = "192.168.1.50"\n')
+    assert attempts == 2
+    assert seen_tmps[0] != str(path.with_name(path.name + ".tmp"))
+    assert path.read_text(encoding="utf-8") == '[tv.a]\nhost = "192.168.1.50"\n'
+    assert not list(tmp_path.glob("*.tmp"))
+
+    def always_locked(src, dst):
+        raise PermissionError(5, "locked")
+
+    monkeypatch.setattr(config.os, "replace", always_locked)
+    with pytest.raises(PermissionError):
+        config._replace(path, '[tv.b]\nhost = "192.168.1.51"\n')
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_home_without_file_rename_fails_cleanly():
     home = Home(
         Config(
