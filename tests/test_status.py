@@ -284,3 +284,43 @@ def test_an_old_app_list_is_refreshed_in_the_background():
 def test_the_page_polls_one_at_a_time():
     page = (devices.paths.PACKAGE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert "if (refreshing) { refreshAgain = true; return; }" in page
+
+
+# --- #112: race between forget_status() and _status_of() ---------------------------------------------------
+def test_forget_status_right_after_poll_never_returns_none():
+    home, asked = _home()
+    calls = 0
+
+    def clock():
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # right after dev.status() returns, before _status_of() returns
+            home.forget_status("living")
+        return 1000.0
+
+    home._clock = clock
+    result = home.status()
+    assert result[0] is not None and result[0]["online"] is True
+    assert len(asked) == 1
+    # Next poll must ask again because forget_status() invalidated the snapshot.
+    home.status()
+    assert len(asked) == 2
+
+
+def test_forget_status_during_poll_is_not_overwritten_by_stale_result():
+    home, _ = _home()
+    calls = 0
+
+    def status(wait_for_scan=True):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            home.forget_status("living")
+            return {"id": "living", "kind": "tv", "online": True, "power": "on"}
+        return {"id": "living", "kind": "tv", "online": True, "power": "off"}
+
+    home.tvs["living"].status = status
+    first = home.status()
+    assert first[0]["power"] == "on"
+    second = home.status()
+    assert calls == 2 and second[0]["power"] == "off"
