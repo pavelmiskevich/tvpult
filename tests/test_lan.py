@@ -698,3 +698,35 @@ def test_device_label(ua, label):
     from tvpult.auth import device_label
 
     assert device_label(ua) == label
+
+
+# --- #115: non-ASCII cookies and store OSErrors return HTTP responses instead of dropping -------------------
+def test_non_ascii_cookie_is_rejected_without_raising(tmp_path, clock):
+    auth = LanAuth(tmp_path / "sessions.json", clock=clock, pin="123456")
+    bad_cookie = "\xe9" * 64
+    assert auth.valid(bad_cookie) is False
+    srv, base = _server("lan", auth)
+    try:
+        status, body = _call(base + "/api/status", headers={"Cookie": f"{COOKIE}={bad_cookie}"})[:2]
+        assert (status, body["code"]) == (401, "pin_required")
+    finally:
+        srv.shutdown()
+
+
+def test_login_and_revoke_return_500_when_store_is_unwritable(tmp_path, clock):
+    store = tmp_path / "sessions.json"
+    auth = LanAuth(store, clock=clock, pin="123456")
+    auth.sign_in("192.0.2.10", "123456", "Phone 1")
+    sid = auth.sessions()[0]["id"]
+    # Corrupt the file so _reload() blocks writes and _save() raises OSError.
+    store.write_text("{broken json", encoding="utf-8")
+    lan_srv, lan_base = _server("lan", auth)
+    local_srv, local_base = _server("local", auth)
+    try:
+        status, body = _call(lan_base + "/api/login", {"pin": "123456"}, X)[:2]
+        assert (status, body["code"]) == (500, "internal")
+        status, body = _call(local_base + "/api/lan/revoke", {"id": sid}, X)[:2]
+        assert (status, body["code"]) == (500, "internal")
+    finally:
+        lan_srv.shutdown()
+        local_srv.shutdown()
