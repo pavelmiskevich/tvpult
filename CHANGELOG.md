@@ -5,6 +5,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- A TV that stops answering in the middle of the app probe no longer leaves the remote without its apps (#113). The
+  probe used to wait out a timeout for every one of the ~20 catalog ids — up to a minute holding the status — and
+  then remember the empty result for ten minutes, so the quick-launch buttons read "not found on this TV" after the
+  TV came back. It now stops at the first failure and keeps the last good list (or asks again when it has none).
+  The search at start-up no longer waits for a scan of the catalog either, so the first page does not queue behind it.
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.
