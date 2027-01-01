@@ -384,7 +384,11 @@ async function fetchJson(path, opt, timeout) {
   const stop = setTimeout(() => ctrl.abort(), timeout);
   try {
     const r = await fetch(path, { ...opt, signal: ctrl.signal });
-    return { r, data: await r.json().catch(() => ({})) };
+    const data = await r.json().catch((e) => {
+      if (ctrl.signal.aborted) throw e;
+      return {};
+    });
+    return { r, data };
   } catch (e) {
     if (ctrl.signal.aborted) throw new Error(t("timeout", { s: Math.round(timeout / 1000) }));
     throw e;
