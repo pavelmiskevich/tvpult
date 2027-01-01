@@ -515,11 +515,14 @@ def main(argv: list[str] | None = None) -> int:
     # connection) are warnings and still come through.
     logging.getLogger("samsungtvws").setLevel(logging.WARNING)
     if a.cmd == "app":  # started from the shortcut: no console to read, so always keep a log file
-        paths.data_dir().mkdir(parents=True, exist_ok=True)
-        _trim_log()
-        fh = logging.FileHandler(log_file(), encoding="utf-8")
-        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-        logging.getLogger().addHandler(fh)
+        # #121: _windowless_output() already redirected sys.stderr into tvpult.log, so adding a FileHandler
+        # would log every record twice and run _trim_log() against the already-open file handle.
+        if not getattr(sys.stderr, "tvpult_log", False):
+            paths.data_dir().mkdir(parents=True, exist_ok=True)
+            _trim_log()
+            fh = logging.FileHandler(log_file(), encoding="utf-8")
+            fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            logging.getLogger().addHandler(fh)
         logging.info("tvpult app starting (port %s)", a.port)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
