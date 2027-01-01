@@ -14,6 +14,8 @@ import os
 import re
 import shutil
 import stat
+import tempfile
+import time
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -379,12 +381,26 @@ def add_tv_to_config(tv: TvConfig, path: Path | None = None) -> None:
     _replace(path, text)
 
 
+_SAVE_TRIES = 5  # attempts to move a freshly written devices.toml over the old one …
+_SAVE_WAIT = 0.02  # … with a tiny pause: on Windows a reader blocks os.replace (WinError 5)
+
+
 def _replace(path: Path, text: str) -> None:
-    """Write devices.toml in one step: a temporary file next to it, then a rename."""
+    """Write devices.toml in one step: a unique temporary file next to it, then a rename."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        for _ in range(_SAVE_TRIES - 1):
+            try:
+                os.replace(tmp, path)
+                return
+            except (PermissionError, FileNotFoundError):  # on Windows a reader may hold the file open
+                time.sleep(_SAVE_WAIT)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 # --- editing (settings page) ---------------------------------------------------------------

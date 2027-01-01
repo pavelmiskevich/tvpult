@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## [Unreleased]
 
 ### Fixed
+- `AddressBook` updates and saves are now synchronized with locks across threads (`_lock` and `Home._book_lock`), and
+  both `AddressBook.save()` and `config._replace()` use unique temporary files with Windows `os.replace()` retries
+  and cleanup on failure (#117).
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
   code pages (such as en-US Windows-1252), the Russian tooltip turned into `????? ??? ??????????? ? ?????????`.

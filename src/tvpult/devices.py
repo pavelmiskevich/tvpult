@@ -816,6 +816,7 @@ class Home:
         self._adapters = adapters_fn or discovery.adapter_addresses
         self._find_tvs = find_tvs_fn or discovery.find_tvs
         self._relocate_lock = threading.Lock()
+        self._book_lock = threading.Lock()  # guards self.book updates and saves across threads (#117)
         self._wall = time.time
         self._misses: dict[str, int] = {}  # device id -> background searches in a row that didn't find it
         self._next_search: dict[str, float] = {}  # device id -> not searched for in the background before
@@ -891,9 +892,10 @@ class Home:
             self.config.tvs[tv_id] = cfg
             self.tvs[tv_id] = tv
             t["configured"] = tv_id
-            self.book.hosts[tv_id] = cfg.host
-            with contextlib.suppress(OSError):
-                self.book.save()
+            with self._book_lock:
+                self.book.hosts[tv_id] = cfg.host
+                with contextlib.suppress(OSError):
+                    self.book.save()
             return {"id": tv_id, "already": False}
         finally:
             self._setup_lock.release()
@@ -948,9 +950,10 @@ class Home:
             self.bars.pop(dev_id, None)
             self.config.soundbars.pop(dev_id, None)
         self._search = ("", {})  # the last search's "already connected" marks are stale now
-        if self.book.hosts.pop(dev_id, None) is not None:
-            with contextlib.suppress(OSError):
-                self.book.save()
+        with self._book_lock:
+            if self.book.hosts.pop(dev_id, None) is not None:
+                with contextlib.suppress(OSError):
+                    self.book.save()
         return {"removed": dev_id}
 
     def unpair(self, tv_id: str) -> dict[str, Any]:
@@ -1062,19 +1065,20 @@ class Home:
             hints = {d.cfg.id: d.host for d in self.devices()}
             found = self._locate(self._wanted(), self.subnets(), hints=hints)
             by_id = {d.cfg.id: d for d in self.devices()}
-            for dev_id, where in found.items():
-                dev = by_id.get(dev_id)
-                if dev is None:
-                    continue
-                if dev.host != where.host:
-                    log.warning("%s moved: %s -> %s (by %s)", dev_id, dev.host, where.host, where.how)
-                    dev.set_host(where.host)
-                self.book.hosts[dev_id] = where.host
-            self.book.scanned_at = self._wall()
-            try:
-                self.book.save()
-            except OSError as e:
-                log.warning("address book not saved: %s", e)
+            with self._book_lock:
+                for dev_id, where in found.items():
+                    dev = by_id.get(dev_id)
+                    if dev is None:
+                        continue
+                    if dev.host != where.host:
+                        log.warning("%s moved: %s -> %s (by %s)", dev_id, dev.host, where.host, where.how)
+                        dev.set_host(where.host)
+                    self.book.hosts[dev_id] = where.host
+                self.book.scanned_at = self._wall()
+                try:
+                    self.book.save()
+                except OSError as e:
+                    log.warning("address book not saved: %s", e)
             return found
         finally:
             self._relocate_lock.release()

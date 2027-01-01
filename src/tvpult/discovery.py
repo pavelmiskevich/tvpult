@@ -23,6 +23,8 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -513,11 +515,16 @@ def locate(
 
 
 # --- memory of addresses ------------------------------------------------------------
+SAVE_TRIES = 5  # attempts to replace the file over the address book …
+SAVE_WAIT = 0.02  # … with a tiny pause: on Windows a reader blocks os.replace (WinError 5)
+
+
 @dataclass
 class AddressBook:
     path: Path
     hosts: dict[str, str] = field(default_factory=dict)
     scanned_at: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: Path) -> AddressBook:
@@ -532,9 +539,21 @@ class AddressBook:
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"hosts": self.hosts, "scanned_at": self.scanned_at}, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        with self._lock:
+            payload = json.dumps({"hosts": dict(self.hosts), "scanned_at": self.scanned_at}, indent=2)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            for _ in range(SAVE_TRIES - 1):
+                try:
+                    os.replace(tmp, self.path)
+                    return
+                except (PermissionError, FileNotFoundError):  # on Windows a reader may hold the file open
+                    time.sleep(SAVE_WAIT)
+            os.replace(tmp, self.path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
 
     def mark_scanned(self) -> None:
         self.scanned_at = time.time()
