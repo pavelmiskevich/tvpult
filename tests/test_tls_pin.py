@@ -280,22 +280,86 @@ def test_pair_pins_cert_only_after_token_is_issued(monkeypatch):
 
 
 def test_pair_does_not_pin_cert_when_tv_refuses(monkeypatch):
-    cfg = TvConfig(id="living", name="Living", host="192.0.2.10", mac="02:00:00:00:55:01")
-    tv = SamsungTv(cfg)
-    monkeypatch.setattr(tv, "online", lambda: True)
+    tv, attempts = _tv_with_fake_ws(monkeypatch, [FP_A])
+    import websocket
 
-    class Refusing(samsungtvws.connection.SamsungTVWSConnection):
-        def __init__(self, host, **k):
-            super().__init__(host, endpoint="samsung.remote.control", port=k.get("port", 8002))
+    class UnauthorizedConn:
+        def __init__(self):
+            self.closed = False
 
-        def open(self):
-            raise RuntimeError("ms.channel.unauthorized")
+        def recv(self):
+            return '{"event": "ms.channel.unauthorized"}'
 
-    monkeypatch.setattr(samsungtvws, "SamsungTVWS", Refusing)
+        def close(self):
+            self.closed = True
+
+    conn = UnauthorizedConn()
+    monkeypatch.setattr(websocket, "create_connection", lambda url, timeout, **kw: conn)
     with pytest.raises(DeviceError) as e:
         tv.pair()
     assert e.value.code == "not_allowed"
+    assert attempts == [None]  # the fake TLS opener was used: no real socket, so the refusal is the TV's
+    assert conn.closed
     assert not tv.cfg.cert_file.exists()
+
+
+def test_pair_refuses_corrupt_cert_pin(monkeypatch):
+    tv, attempts = _tv_with_fake_ws(monkeypatch, [FP_A])
+    tv.cfg.cert_file.parent.mkdir(parents=True, exist_ok=True)
+    tv.cfg.cert_file.write_text("corrupt", encoding="utf-8")
+    with pytest.raises(DeviceError) as e:
+        tv.pair()
+    assert e.value.code == "cert_unreadable"
+    assert attempts == []
+
+
+def test_pair_again_refuses_a_changed_cert_and_keeps_the_pin(monkeypatch):
+    fps = [FP_A]
+    tv, attempts = _tv_with_fake_ws(monkeypatch, fps)
+    tv.pair()
+    token_before = tv.cfg.token_file.read_text(encoding="utf-8")
+    import websocket
+
+    sent = []
+    monkeypatch.setattr(websocket, "create_connection", lambda *a, **k: sent.append(a))
+    fps[0] = FP_B  # another device answers on the address
+    attempts.clear()
+    with pytest.raises(DeviceError) as e:
+        tv.pair()
+    assert e.value.code == "cert_changed"
+    assert attempts == [FP_A]  # the existing pin was enforced
+    assert sent == []  # the old token never reached the other certificate
+    assert read_cert_pin(tv.cfg.cert_file) == FP_A
+    assert tv.cfg.token_file.read_text(encoding="utf-8") == token_before
+
+
+def test_pair_again_with_the_same_cert_succeeds(monkeypatch):
+    tv, attempts = _tv_with_fake_ws(monkeypatch, [FP_A])
+    tv.pair()
+    attempts.clear()
+    tv.pair()
+    assert attempts == [FP_A]
+    assert read_cert_pin(tv.cfg.cert_file) == FP_A
+
+
+def test_repair_is_the_explicit_way_to_trust_a_new_cert(monkeypatch):
+    cfg_path = config.config_file()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(
+        '[tv.living]\nname = "Living"\nhost = "192.0.2.10"\nmac = "02:00:00:00:55:01"\n', encoding="utf-8"
+    )
+    home = Home(config.load_config(), local_ip_fn=lambda: None, adapters_fn=list)
+    tv, _ = _tv_with_fake_ws(monkeypatch, [FP_B])
+    real = home.tv("living")
+    real._tls_opener = tv._tls_opener
+    monkeypatch.setattr(real, "online", lambda: True)
+    write_cert_pin(real.cfg.cert_file, FP_A)
+    real.cfg.token_file.write_text("old-token", encoding="utf-8")
+    with pytest.raises(DeviceError) as e:
+        real.pair()
+    assert e.value.code == "cert_changed"
+    assert home.repair("living") == {"id": "living", "paired": True}
+    assert read_cert_pin(real.cfg.cert_file) == FP_B
 
 
 def test_changed_cert_refused_immediately_without_retry(monkeypatch):

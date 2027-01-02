@@ -639,6 +639,9 @@ class SamsungTv:
         """Open the remote channel; the TV shows an Allow prompt the first time."""
         self._require_online()
         paths.data_dir().mkdir(parents=True, exist_ok=True)
+        # A pin that already exists is checked like on any connection (#14): pairing again must not quietly
+        # trust a different certificate and hand it the old token. Only Home.repair() drops the pin first.
+        expected = self._expected_cert_pin()
         seen_fp: list[str] = []
         tv = _make_samsung_ws(
             host=self.host,
@@ -646,12 +649,15 @@ class SamsungTv:
             token_file=str(self.cfg.token_file),
             name=REMOTE_NAME,
             timeout=timeout,
-            expected_fp=None,
+            expected_fp=expected,
             on_fingerprint=seen_fp.append,
             tls_opener=self._tls_opener,
         )
         try:
             tv.open()
+        except CertPinError as e:
+            log.warning("pairing %s certificate check failed: %s", self.cfg.id, e)
+            raise DeviceError(code="cert_changed", name=self.cfg.name, host=self.host) from e
         except Exception as e:  # declined, timed out, connection dropped — all mean "not paired"
             raise DeviceError(code="not_allowed", name=self.cfg.name, detail=e) from e
         finally:
@@ -660,7 +666,7 @@ class SamsungTv:
             _owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
         if not self.cfg.token_file.exists():
             raise DeviceError(code="no_token")
-        if seen_fp:
+        if seen_fp and expected is None:
             write_cert_pin(self.cfg.cert_file, seen_fp[-1])
 
     def send_keys(self, keys: list[str]) -> list[str]:
