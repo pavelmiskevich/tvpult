@@ -83,12 +83,12 @@ fails for a code that has no words.
 
 ## Support another TV brand (drivers)
 
-Only Samsung Tizen is supported now. A driver interface — so LG webOS, Android TV and others can be added
-without touching the rest — is planned in [#12](https://github.com/pavelmiskevich/tvpult/issues/12). Until it
-lands, please open an issue first. What a driver will have to provide, judging by `SamsungTv` in
-`src/tvpult/devices.py`: status (online, power, what's on screen), keys, text input, apps (list and launch),
-power on/off, pairing, and an identity the network can confirm (a MAC checked against the ARP table) — tvpult
-never sends commands or tokens to a device it can't identify.
+Only Samsung Tizen is supported now, registered through the driver interface in `src/tvpult/drivers/`
+([#12](https://github.com/pavelmiskevich/tvpult/issues/12)). To add another brand (LG webOS, Android TV, Roku),
+implement the `TvDriver` protocol (`src/tvpult/drivers/base.py`), define a `TvBrand` with `discover` and
+`identify` functions, and register it in `src/tvpult/drivers/__init__.py`. Every driver must verify device
+identity against the network (for example, a MAC checked against the ARP table) before sending commands or
+pairing credentials. Please open an issue before starting a new brand driver.
 
 ## Pull requests
 

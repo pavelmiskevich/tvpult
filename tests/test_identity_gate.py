@@ -27,7 +27,7 @@ BAR_UUID = "6f1c2a3b-1d2e-4f50-8a6b-00000000ba01"
 @pytest.fixture
 def port_open(monkeypatch):
     """Both devices answer on their ports: an open port alone is exactly what must not be enough."""
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
 
 
 def _tv(mac=""):

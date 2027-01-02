@@ -250,6 +250,7 @@ class TvSighting:
     confirmed: bool  # ARP agrees with the reported MAC — only then may it be paired or used
     note: str = ""  # why it isn't confirmed (English) …
     note_code: str = ""  # … and the same as an error code (errors.py), for the page and the CLI in their language
+    brand: str = "samsung"
 
 
 def find_tvs(
@@ -405,6 +406,7 @@ class Wanted:
     uuid: str = ""
     lan_mac: str = ""  # a cabled TV shows this MAC in ARP while still reporting `mac` itself
     port: int = 0  # the configured control port; 0 = the default for this kind
+    brand: str = "samsung"
 
     def arp_macs(self) -> set[str]:
         """MACs the ARP table may legitimately show for this device."""
@@ -428,7 +430,8 @@ def locate(
     hints: dict[str, str] | None = None,
     scan_fn: Callable[..., list[tuple[str, int]]] = scan,
     slow_connect: Callable[[str, int], bool] = lambda h, p: port_open(h, p, HINT_TIMEOUT),
-    identify_tv_fn: Callable[[str], dict[str, str] | None] = identify_tv,
+    identify_tv_fn: Callable[[str], dict[str, Any] | None] | None = None,
+    identify_tv_by_brand: dict[str, Callable[[str], dict[str, Any] | None]] | None = None,
     identify_cast_fn: Callable[[str], str | None] = identify_cast,
     arp_fn: Callable[[], dict[str, str]] = read_arp,
 ) -> dict[str, Found]:
@@ -438,12 +441,16 @@ def locate(
     its last address with a longer timeout (sleepy Wi-Fi), so one slow answer doesn't lose it.
     """
     wanted = list(wanted)
-    tvs_by_mac = {normalize_mac(w.mac): w.id for w in wanted if w.kind == "tv" and normalize_mac(w.mac)}
     casts_by_uuid = {normalize_uuid(w.uuid): w.id for w in wanted if w.kind == "cast" and normalize_uuid(w.uuid)}
+    tv_groups: dict[tuple[str, int], list[Wanted]] = {}
+    for w in wanted:
+        if w.kind == "tv" and normalize_mac(w.mac):
+            tv_groups.setdefault((w.brand, w.control_port()), []).append(w)
+    tv_ports = {TV_PORT} | {w.control_port() for w in wanted if w.kind == "tv"}
     # A soundbar configured to another port must be searched there too (#59); with default config
     # the set is exactly {TV_PORT, CAST_PORT}, so nothing extra gets probed.
     cast_ports = {CAST_PORT} | {w.control_port() for w in wanted if w.kind == "cast"}
-    scan_ports = tuple(sorted({TV_PORT} | cast_ports))
+    scan_ports = tuple(sorted(tv_ports | cast_ports))
     retry = list(dict.fromkeys((host, w.control_port()) for w in wanted if (host := (hints or {}).get(w.id))))
     # The slow retries at the last addresses run alongside the fast scan, not after it.
     with ThreadPoolExecutor(max_workers=len(retry) + 1) as ex:
@@ -455,7 +462,7 @@ def locate(
         for (host, port), fut in slow:
             if fut.result():
                 open_ports.setdefault(host, set()).add(port)
-    tv_hosts = [h for h, ports in open_ports.items() if TV_PORT in ports]
+    tv_hosts = [h for h, ports in open_ports.items() if ports & tv_ports]
     cast_hosts = [h for h, ports in open_ports.items() if ports & cast_ports]
     found: dict[str, Found] = {}
     # The scan itself filled the ARP table. A device's own claim (MAC in its API answer, Cast UUID)
@@ -465,15 +472,37 @@ def locate(
     macs_by_id = {w.id: normalize_mac(w.mac) for w in wanted}
     arp_ok = {w.id: w.arp_macs() for w in wanted}
 
-    for host in tv_hosts:
-        ident = identify_tv_fn(host)
-        dev_id = tvs_by_mac.get(ident["mac"]) if ident else None
-        if not dev_id or dev_id in found:
-            continue
-        if arp_by_ip.get(host) not in arp_ok[dev_id]:
-            log.warning("%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing")
-            continue
-        found[dev_id] = Found(host, "mac")
+    def _tv_identifier(brand_id: str) -> Callable[[str], dict[str, Any] | None]:
+        if identify_tv_by_brand is not None and brand_id in identify_tv_by_brand:
+            return identify_tv_by_brand[brand_id]
+        if identify_tv_fn is not None:
+            return identify_tv_fn
+        from . import drivers
+
+        try:
+            return drivers.get(brand_id).identify
+        except KeyError:
+            return identify_tv
+
+    for (brand_id, port), group in tv_groups.items():
+        by_mac = {normalize_mac(w.mac): w.id for w in group}
+        ident_fn = _tv_identifier(brand_id)
+        for host, ports in open_ports.items():
+            if port not in ports:
+                continue
+            if all(dev_id in found for dev_id in by_mac.values()):
+                break
+            ident = ident_fn(host)
+            raw_mac = ident.get("mac") if isinstance(ident, dict) and isinstance(ident.get("mac"), str) else ""
+            dev_id = by_mac.get(normalize_mac(raw_mac))
+            if not dev_id or dev_id in found:
+                continue
+            if arp_by_ip.get(host) not in arp_ok[dev_id]:
+                log.warning(
+                    "%s claims to be %s, but ARP says %s — ignored", host, dev_id, arp_by_ip.get(host) or "nothing"
+                )
+                continue
+            found[dev_id] = Found(host, "mac")
     port_by_id = {w.id: w.control_port() for w in wanted if w.kind == "cast"}
     for host in cast_hosts:
         dev_id = casts_by_uuid.get(identify_cast_fn(host) or "")

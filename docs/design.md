@@ -12,7 +12,8 @@ One Python process: a command line (`tvpult …`) and a small HTTP server with o
 | `cli.py` | commands, server start, shortcut mode |
 | `shortcuts.py` | the shortcut on Windows (`.lnk` via `IShellLinkW`), Linux (`.desktop`) and macOS (an app bundle) |
 | `server.py` | the page + JSON API, request guards, presence of open pages |
-| `devices.py` | Samsung TV (REST `:8001`, WebSocket `:8002`), Cast soundbar (`:8009`), identity checks, moving devices |
+| `devices.py` | `Home`, Cast soundbar (`:8009`), identity helpers, moving devices; re-exports `SamsungTv` |
+| `drivers/` | `TvDriver` protocol, `TvBrand` registry, shared helpers (`drivers/common.py`), and the Samsung Tizen driver (`drivers/samsung.py`) |
 | `discovery.py` | which networks to scan, port scan, identification by MAC/UUID, ARP, address book |
 | `catalog.py` | allowed keys, the app catalog (`apps.json`, checked against its schema at load) |
 | `wol.py` | Wake-on-LAN |

@@ -220,7 +220,7 @@ def _answered_home(monkeypatch):
         local_ip_fn=lambda: None,
         adapters_fn=list,
     )
-    monkeypatch.setattr(devices, "_port_open", lambda host, port: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda host, port: True)
     tv = home.tvs["living"]
     tv.info = lambda: {"modelName": "M", "networkType": "wired", "PowerState": "on"}
     tv._check_identity = lambda dev: True

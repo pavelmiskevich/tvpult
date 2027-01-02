@@ -4,6 +4,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Added
+- TV driver interface and brand registry (`src/tvpult/drivers/`) with `TvDriver` protocol, `TvBrand`, and Samsung
+  Tizen (`drivers/samsung.py`) as the first registered driver (#12). `TvConfig` accepts an optional `brand` key
+  (defaults to `"samsung"`).
+
 ### Fixed
 - The Windows desktop shortcut now writes its name, tooltip and paths as Unicode directly through `IShellLinkW`
   and `IPersistFile`, instead of `WScript.Shell` (`IShellLinkA`) via PowerShell (#124). On non-Cyrillic ANSI
