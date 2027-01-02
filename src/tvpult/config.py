@@ -91,6 +91,10 @@ class TvConfig:
     def token_file(self) -> Path:
         return data_dir() / f"token-{self.id}.txt"
 
+    @property
+    def cert_file(self) -> Path:
+        return data_dir() / f"cert-{self.id}.sha256"
+
 
 @dataclass(frozen=True)
 class SoundbarConfig:

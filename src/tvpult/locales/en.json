@@ -96,6 +96,8 @@
  "err.bad_wol": "wake_on_lan must be true or false, TVs only",
  "err.busy_pairing": "another TV is being connected right now",
  "err.cast_unconfirmed": "{name}: the soundbar named no Cast UUID and no backup MAC is set — nothing confirms this is your soundbar, so no commands are sent",
+ "err.cert_changed": "{name}: the TV's TLS certificate at {host} changed — commands are refused (disconnect and connect again in settings if the TV was replaced or updated)",
+ "err.cert_unreadable": "{name}: saved TLS certificate fingerprint is unreadable or corrupted — disconnect and connect the TV again",
  "err.config_bad_host": "{where}: \"{value}\" is not an IPv4 address on the home network (like 192.168.1.50)",
  "err.config_bad_id": "{where}: a device id may have only small Latin letters, digits, - and _ (up to 32)",
  "err.config_bad_mac": "{where}: \"{value}\" is not a MAC address (like 02:00:00:00:55:01)",

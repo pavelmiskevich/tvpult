@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
+import hmac
 import ipaddress
 import logging
 import os
 import re
 import secrets
 import socket
+import ssl
 import threading
 import time
 import uuid
@@ -83,6 +86,157 @@ def _write_owner_only(path: Path, data: bytes) -> None:
 
 class DeviceError(TvpultError):
     """Something went wrong with a device; DeviceError(code="offline", name=…) — see errors.py."""
+
+
+class CertPinError(RuntimeError):
+    """The TV's TLS certificate on port 8002 is missing or does not match the pinned fingerprint (#14)."""
+
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def cert_fingerprint(der: bytes) -> str:
+    """SHA-256 hex fingerprint of a DER-encoded TLS peer certificate."""
+    return hashlib.sha256(der).hexdigest()
+
+
+def read_cert_pin(path: Path, name: str = "") -> str | None:
+    """Read a pinned SHA-256 certificate fingerprint; None if not pinned yet, DeviceError if corrupt/unreadable."""
+    try:
+        raw = path.read_text(encoding="utf-8").strip().lower()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        raise DeviceError(code="cert_unreadable", name=name or path.name) from e
+    if not _HEX64.fullmatch(raw):
+        raise DeviceError(code="cert_unreadable", name=name or path.name)
+    return raw
+
+
+def write_cert_pin(path: Path, fingerprint: str) -> None:
+    """Write a pinned SHA-256 fingerprint (owner-only permissions on POSIX)."""
+    fp = fingerprint.strip().lower()
+    if not _HEX64.fullmatch(fp):
+        raise ValueError(f"invalid SHA-256 fingerprint: {fingerprint!r}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_owner_only(path, (fp + "\n").encode("ascii"))
+
+
+def open_pinned_tls(host: str, port: int, timeout: float | None, expected: str | None) -> tuple[ssl.SSLSocket, str]:
+    """Open TLS to the TV and verify its peer certificate fingerprint before any application data is sent (#14)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    raw = socket.create_connection((host, port), timeout=timeout)
+    try:
+        tls = ctx.wrap_socket(raw, server_hostname=host)
+    except Exception:
+        with contextlib.suppress(OSError):
+            raw.close()
+        raise
+    try:
+        der = tls.getpeercert(binary_form=True)
+        if not der:
+            raise CertPinError("no peer certificate")
+        fp = cert_fingerprint(der)
+        if expected is not None and not hmac.compare_digest(fp, expected):
+            raise CertPinError(f"certificate changed: expected {expected[:12]}, got {fp[:12]}")
+    except Exception:
+        with contextlib.suppress(OSError):
+            tls.close()
+        raise
+    return tls, fp
+
+
+def _make_samsung_ws(
+    *,
+    host: str,
+    port: int,
+    token_file: str,
+    name: str,
+    timeout: float | None,
+    key_press_delay: float = 0,
+    expected_fp: str | None = None,
+    on_fingerprint=None,
+    tls_opener=open_pinned_tls,
+):
+    """Build a samsungtvws client that verifies the TV's TLS certificate before sending the WebSocket Upgrade."""
+    import samsungtvws
+    import samsungtvws.connection as conn_mod
+    import websocket
+    from samsungtvws import exceptions as ws_exc
+    from samsungtvws import helper as ws_helper
+    from samsungtvws.event import (
+        IGNORE_EVENTS_AT_STARTUP,
+        MS_CHANNEL_CONNECT_EVENT,
+        MS_CHANNEL_UNAUTHORIZED,
+    )
+
+    base = samsungtvws.SamsungTVWS
+    if not (isinstance(base, type) and issubclass(base, conn_mod.SamsungTVWSConnection)):
+        return base(
+            host=host,
+            port=port,
+            token_file=token_file,
+            name=name,
+            timeout=timeout,
+            key_press_delay=key_press_delay,
+        )
+
+    class _PinnedSamsungTVWS(base):  # type: ignore[valid-type, misc]
+        def open(self):
+            if self.connection:
+                return self.connection
+            if not self._is_ssl_connection():
+                return super().open()
+
+            # Verify TLS peer certificate BEFORE building/sending the WebSocket Upgrade carrying ?token=....
+            tls_sock, fp = tls_opener(self.host, self.port, self.timeout, expected_fp)
+            url = self._format_websocket_url(self.endpoint)
+            try:
+                ws = websocket.create_connection(
+                    url,
+                    self.timeout,
+                    socket=tls_sock,
+                    connection="Connection: Upgrade",
+                )
+            except Exception:
+                with contextlib.suppress(OSError):
+                    tls_sock.close()
+                raise
+
+            event: str | None = None
+            try:
+                while event is None or event in IGNORE_EVENTS_AT_STARTUP:
+                    data = ws.recv()
+                    response = ws_helper.process_api_response(data)
+                    event = response.get("event", "*")
+                    assert event
+                    self._websocket_event(event, response)
+
+                if event == MS_CHANNEL_UNAUTHORIZED:
+                    raise ws_exc.UnauthorizedError(response)
+                if event != MS_CHANNEL_CONNECT_EVENT:
+                    raise ws_exc.ConnectionFailure(response)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    ws.close()
+                raise
+
+            self._check_for_token(response)
+            self.connection = ws
+            if on_fingerprint is not None:
+                on_fingerprint(fp)
+            return ws
+
+    return _PinnedSamsungTVWS(
+        host=host,
+        port=port,
+        token_file=token_file,
+        name=name,
+        timeout=timeout,
+        key_press_delay=key_press_delay,
+    )
 
 
 class _Identity:
@@ -156,6 +310,7 @@ class SamsungTv:
         self._scan_running = threading.Lock()  # held while every app is asked in the background
         self._identity = _Identity()
         self._arp_fn = discovery.read_arp
+        self._tls_opener = open_pinned_tls
         self.switched_off = False  # turned off from the remote: missing on purpose, not searched for
 
     # --- address ----------------------------------------------------------------
@@ -391,21 +546,34 @@ class SamsungTv:
         return "Wi-Fi " + self._wifi_names.get(bssid, bssid)
 
     # --- WebSocket remote (paired) --------------------------------------------
-    def _remote(self):
-        from samsungtvws import SamsungTVWS
+    def _expected_cert_pin(self) -> str | None:
+        return read_cert_pin(self.cfg.cert_file, self.cfg.name)
 
+    def _save_cert_pin(self, fp: str) -> None:
+        try:
+            current = read_cert_pin(self.cfg.cert_file, self.cfg.name)
+        except DeviceError:
+            current = None
+        if current != fp:
+            write_cert_pin(self.cfg.cert_file, fp)
+
+    def _remote(self):
         if self._ws is None:
             paths.data_dir().mkdir(parents=True, exist_ok=True)
             _owner_only(self.cfg.token_file)  # tightens a token an older version left readable (#67)
+            expected = self._expected_cert_pin()
             # key_press_delay defaults to 1 s *after every key* in samsungtvws — that
             # was the remote's lag. We space multi-key sequences ourselves instead.
-            self._ws = SamsungTVWS(
+            self._ws = _make_samsung_ws(
                 host=self.host,
                 port=8002,
                 token_file=str(self.cfg.token_file),
                 name=REMOTE_NAME,
                 timeout=8,
                 key_press_delay=0,
+                expected_fp=expected,
+                on_fingerprint=self._save_cert_pin if expected is None else None,
+                tls_opener=self._tls_opener,
             )
         return self._ws
 
@@ -438,6 +606,16 @@ class SamsungTv:
                 for attempt in (1, 2):
                     try:
                         return fn(self._remote())
+                    except CertPinError as e:
+                        # Never retry or downgrade when the TV's TLS certificate changed (#14).
+                        log.warning("remote %s certificate check failed: %s", self.cfg.id, e)
+                        if self._ws is not None:
+                            with contextlib.suppress(Exception):
+                                self._ws.close()
+                        self._ws = None
+                        raise DeviceError(code="cert_changed", name=self.cfg.name, host=self.host) from e
+                    except DeviceError:
+                        raise
                     except Exception as e:  # dropped socket: reconnect once
                         log.warning("remote %s failed (attempt %d): %s", self.cfg.id, attempt, e)
                         if self._ws is not None:
@@ -459,15 +637,27 @@ class SamsungTv:
 
     def pair(self, timeout: float = 45) -> None:
         """Open the remote channel; the TV shows an Allow prompt the first time."""
-        from samsungtvws import SamsungTVWS
-
         self._require_online()
         paths.data_dir().mkdir(parents=True, exist_ok=True)
-        tv = SamsungTVWS(
-            host=self.host, port=8002, token_file=str(self.cfg.token_file), name=REMOTE_NAME, timeout=timeout
+        # A pin that already exists is checked like on any connection (#14): pairing again must not quietly
+        # trust a different certificate and hand it the old token. Only Home.repair() drops the pin first.
+        expected = self._expected_cert_pin()
+        seen_fp: list[str] = []
+        tv = _make_samsung_ws(
+            host=self.host,
+            port=8002,
+            token_file=str(self.cfg.token_file),
+            name=REMOTE_NAME,
+            timeout=timeout,
+            expected_fp=expected,
+            on_fingerprint=seen_fp.append,
+            tls_opener=self._tls_opener,
         )
         try:
             tv.open()
+        except CertPinError as e:
+            log.warning("pairing %s certificate check failed: %s", self.cfg.id, e)
+            raise DeviceError(code="cert_changed", name=self.cfg.name, host=self.host) from e
         except Exception as e:  # declined, timed out, connection dropped — all mean "not paired"
             raise DeviceError(code="not_allowed", name=self.cfg.name, detail=e) from e
         finally:
@@ -476,6 +666,8 @@ class SamsungTv:
             _owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
         if not self.cfg.token_file.exists():
             raise DeviceError(code="no_token")
+        if seen_fp and expected is None:
+            write_cert_pin(self.cfg.cert_file, seen_fp[-1])
 
     def send_keys(self, keys: list[str]) -> list[str]:
         norm = [normalize_key(k) for k in keys]
@@ -944,6 +1136,7 @@ class Home:
             self.tvs.pop(dev_id, None)
             self.config.tvs.pop(dev_id, None)
             dev.cfg.token_file.unlink(missing_ok=True)
+            dev.cfg.cert_file.unlink(missing_ok=True)
         else:
             self.bars.pop(dev_id, None)
             self.config.soundbars.pop(dev_id, None)
@@ -962,6 +1155,7 @@ class Home:
             finally:
                 had = tv.cfg.token_file.exists()
                 tv.cfg.token_file.unlink(missing_ok=True)
+                tv.cfg.cert_file.unlink(missing_ok=True)
         return {"id": tv_id, "unpaired": had}
 
     def repair(self, tv_id: str, timeout: float = 45) -> dict[str, Any]:
@@ -969,14 +1163,19 @@ class Home:
         tv = self.tv(tv_id)
         with _try_lock(self._setup_lock, PAIRING_BUSY):
             token = tv.cfg.token_file
+            cert = tv.cfg.cert_file
             old = token.read_bytes() if token.exists() else None
+            old_cert = cert.read_bytes() if cert.exists() else None
             tv.close()
             token.unlink(missing_ok=True)
+            cert.unlink(missing_ok=True)
             try:
                 tv.pair(timeout)
             except Exception:
                 if old is not None and not token.exists():
                     _write_owner_only(token, old)  # ours now, not the library's (#67)
+                if old_cert is not None and not cert.exists():
+                    _write_owner_only(cert, old_cert)
                 raise
         return {"id": tv_id, "paired": True}
 
