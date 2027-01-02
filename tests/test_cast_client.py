@@ -33,7 +33,7 @@ class FakeCast:
 def _bar(monkeypatch, wait_results):
     """A soundbar whose i-th Cast client (in creation order) waits with `wait_results[i]`."""
     bar = CastSoundbar(SoundbarConfig(id="bar", name="JBL", host="192.0.2.60", uuid=BAR_UUID))
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     monkeypatch.setattr(discovery, "identify_cast", lambda h, http=None: discovery.normalize_uuid(BAR_UUID))
     made: list[FakeCast] = []
 

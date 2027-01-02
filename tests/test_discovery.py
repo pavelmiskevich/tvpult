@@ -512,7 +512,7 @@ def _tv(mac=TV_A_MAC, host="192.168.1.50", arp_mac=TV_A_MAC, lan_mac=""):
 
 def test_tv_identity_ok(monkeypatch):
     tv = _tv()
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     calls = []
     tv.info = lambda: calls.append(1) or {"wifiMac": TV_A_MAC}
     assert tv.online() and tv.online()
@@ -522,7 +522,7 @@ def test_tv_identity_ok(monkeypatch):
 
 def test_tv_wrong_device_at_address(monkeypatch):
     tv = _tv()
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_B_MAC}  # the bedroom TV now has the living-room TV's old address
     assert not tv.online()
     assert tv.wrong_device
@@ -534,7 +534,7 @@ def test_tv_without_configured_mac_is_not_trusted(monkeypatch):
     # #55: the old rule "no MAC: nothing to check, so allowed" is closed — without a confirmation
     # an open port alone must not open the device; the reason is visible in the status.
     tv = _tv(mac="")
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_B_MAC}
     assert not tv.online() and not tv.wrong_device
     assert tv.status()["identity"] == "tv_mac_missing"
@@ -542,7 +542,7 @@ def test_tv_without_configured_mac_is_not_trusted(monkeypatch):
 
 def test_tv_status_marks_wrong_device(monkeypatch):
     tv = _tv()
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_B_MAC, "PowerState": "on"}
     st = tv.status()
     assert st["online"] is False and st["wrong_device"] is True
@@ -561,7 +561,7 @@ def test_set_host_resets_connection_and_caches(monkeypatch):
 def test_bar_identity(monkeypatch):
     bar = CastSoundbar(SoundbarConfig(id="bar", name="JBL", host="192.168.1.60", uuid=BAR_UUID))
     bar._arp_fn = dict
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     monkeypatch.setattr(discovery, "identify_cast", lambda h, http=None: "0" * 32)
     assert not bar.online() and bar.wrong_device
     monkeypatch.setattr(discovery, "identify_cast", lambda h, http=None: discovery.normalize_uuid(BAR_UUID))
@@ -1045,7 +1045,7 @@ def test_locate_accepts_cabled_tv_by_lan_mac():
 
 def test_tv_identity_rejects_impostor_and_never_opens_remote(monkeypatch):
     tv = _tv(arp_mac=IMPOSTOR_MAC)
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_A_MAC}  # the claim is right, the ARP table isn't
     opened = []
     tv._remote = lambda: opened.append(1)
@@ -1070,7 +1070,7 @@ def test_tv_identity_rejects_impostor_and_never_opens_remote(monkeypatch):
 
 def test_tv_identity_rejects_missing_arp_entry(monkeypatch):
     tv = _tv(arp_mac="")
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_A_MAC}
     assert not tv.online()
 
@@ -1078,7 +1078,7 @@ def test_tv_identity_rejects_missing_arp_entry(monkeypatch):
 def test_tv_identity_accepts_cabled_tv(monkeypatch):
     lan = "aa:bb:cc:00:11:22"
     tv = _tv(arp_mac=lan, lan_mac=lan)
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_A_MAC}
     assert tv.online()
 
@@ -1086,7 +1086,7 @@ def test_tv_identity_accepts_cabled_tv(monkeypatch):
 def test_status_does_not_warm_up_impostor(monkeypatch):
     tv = _tv(arp_mac=IMPOSTOR_MAC)
     tv.keep_alive = True
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     tv.info = lambda: {"wifiMac": TV_A_MAC, "PowerState": "on"}
     warmed = []
     tv.warm_up = lambda: warmed.append(1)
@@ -1096,7 +1096,7 @@ def test_status_does_not_warm_up_impostor(monkeypatch):
 
 def test_bar_with_mac_requires_arp(monkeypatch):
     bar = CastSoundbar(SoundbarConfig(id="bar", name="JBL", host="192.168.1.60", uuid=BAR_UUID, mac=BAR_MAC))
-    monkeypatch.setattr("tvpult.devices._port_open", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr("tvpult.drivers.common.port_open", lambda h, p, timeout=1.0: True)
     monkeypatch.setattr(discovery, "identify_cast", lambda h, http=None: discovery.normalize_uuid(BAR_UUID))
     bar._arp_fn = lambda: {"192.168.1.60": normalize_mac(IMPOSTOR_MAC)}
     assert not bar.online() and bar.wrong_device

@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import ipaddress
 import logging
-import os
 import re
 import secrets
-import socket
 import threading
 import time
 import uuid
@@ -25,103 +24,52 @@ from pathlib import Path
 from typing import Any
 
 from . import config as paths
-from . import discovery
+from . import discovery, drivers
 from .config import Config, SoundbarConfig, TvConfig
 from .drivers import SamsungTv as SamsungTv  # re-exported for callers and tests
 from .drivers import TvDriver
+from .drivers import common as _common
 from .drivers import get as get_driver
-from .errors import TvpultError
+from .drivers.common import (
+    APP_CACHE_SECONDS as APP_CACHE_SECONDS,
+)
+from .drivers.common import (
+    APP_CHECK_TIMEOUT as APP_CHECK_TIMEOUT,
+)
+from .drivers.common import (
+    APP_SCAN_SECONDS as APP_SCAN_SECONDS,
+)
+from .drivers.common import (
+    IDENTITY_CACHE_SECONDS as IDENTITY_CACHE_SECONDS,
+)
+from .drivers.common import (
+    REMOTE_NAME as REMOTE_NAME,
+)
+from .drivers.common import (
+    DeviceError as DeviceError,
+)
+from .drivers.common import (
+    Identity as _Identity,
+)
+from .drivers.common import (
+    TextProgress as TextProgress,
+)
+from .drivers.common import (
+    write_owner_only as _write_owner_only,
+)
+
+# Backwards-compatible aliases for callers/tests referencing tvpult.devices.*.
+_owner_only = _common.owner_only
+_port_open = _common.port_open
 
 log = logging.getLogger(__name__)
 
-REMOTE_NAME = "tvpult"
-APP_CACHE_SECONDS = 600
-IDENTITY_CACHE_SECONDS = 60
 STATUS_SECONDS = 2.5  # one status per device this long, shared by every open page
-APP_SCAN_SECONDS = 15  # with nothing (or something unknown) on screen, look at every app this often
-APP_CHECK_TIMEOUT = 1.5
 RESCAN_SECONDS = 60
 # While a device stays missing, the background search backs off: a TV that is simply off is the normal state
 # for most of the day, and a scan of the networks is thousands of connection attempts.
 SEARCH_BACKOFF = (60, 120, 300, 900)
 SEARCH_SECONDS = 10  # a search asked for by hand (settings page)
-
-
-def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def _owner_only(path: Path) -> None:
-    """Make a pairing token readable by its owner alone (#67).
-
-    samsungtvws writes the file with a plain `open(…, "w")`, so a token arrives in whatever mode the umask
-    gives — 0644 on a typical Linux — and every other local user of that computer then holds a full remote
-    for the TV. The path is ours, so the mode is ours to set: before the library is handed it (an older
-    tvpult left it readable), and after a connection, for a token written just now. A file that is not there,
-    or not ours to chmod, is left alone.
-    """
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
-
-
-def _write_owner_only(path: Path, data: bytes) -> None:
-    """Write a token of our own making, created 0600 so it is never readable by anyone else — a file we
-    write ourselves needn't be open to others even for a moment, unlike one the library creates (#67)."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    _owner_only(path)  # the mode was kept from an older file we did not create
-
-
-class DeviceError(TvpultError):
-    """Something went wrong with a device; DeviceError(code="offline", name=…) — see errors.py."""
-
-
-class _Identity:
-    """Remembers that the device at a host was checked and is the right one."""
-
-    def __init__(self):
-        self.host: str | None = None
-        self.at = 0.0
-        self.wrong_host: str | None = None
-        self.reason: str | None = None  # why a check could not confirm the device (an err.* code)
-
-    def fresh(self, host: str) -> bool:
-        return self.host == host and time.time() - self.at < IDENTITY_CACHE_SECONDS
-
-    def ok(self, host: str) -> None:
-        self.host, self.at, self.wrong_host, self.reason = host, time.time(), None, None
-
-    def wrong(self, host: str) -> None:
-        self.host, self.at, self.wrong_host, self.reason = None, 0.0, host, None
-
-    def unverified(self, reason: str) -> None:
-        """Couldn't check anything (the config has no identifier, the device didn't answer).
-
-        Not our device and not accused of being another one: simply not confirmed, so no commands.
-        """
-        self.host, self.at, self.wrong_host, self.reason = None, 0.0, None, reason
-
-    def reset(self) -> None:
-        self.host, self.at, self.wrong_host, self.reason = None, 0.0, None, None
-
-
-class TextProgress:
-    """How far one text-typing request has come (#92) — kept by the one who asked for the typing.
-
-    One object belongs to one request and is handed to both its tries, so a retry repeats only the
-    confirming key. Nothing is remembered on the TV: a second page typing something else gets its own
-    progress and cannot make the first request type its string all over again.
-    """
-
-    def __init__(self) -> None:
-        self.text: str | None = None  # in the TV's field already, waiting for the confirm
 
 
 class CastSoundbar:
@@ -155,7 +103,7 @@ class CastSoundbar:
 
     def online(self) -> bool:
         """Reachable *and* it is our soundbar (Cast UUID matches)."""
-        if not _port_open(self.host, self.cfg.port):
+        if not _common.port_open(self.host, self.cfg.port):
             return False
         if self._identity.fresh(self.host):
             return True
@@ -339,7 +287,7 @@ class Home:
         self._locate = locate_fn or discovery.locate
         self._local_ip = local_ip_fn or discovery.default_local_ip
         self._adapters = adapters_fn or discovery.adapter_addresses
-        self._find_tvs = find_tvs_fn or discovery.find_tvs
+        self._find_tvs = find_tvs_fn
         self._relocate_lock = threading.Lock()
         self._wall = time.time
         self._misses: dict[str, int] = {}  # device id -> background searches in a row that didn't find it
@@ -408,6 +356,7 @@ class Home:
                 mac=mac,
                 # an assumption: our 2017 set didn't wake over Wi-Fi; editable in settings
                 wake_on_lan=(t["year"] or 0) >= 2018,
+                brand=t.get("brand") or "samsung",
             )
             tv = get_driver(cfg.brand).driver_cls(cfg, self.config.extra_apps, self.config.wifi_names, self._keep_alive)
             tv.pair(timeout)  # the TV asks "Allow?"; DeviceError if declined / timed out
@@ -539,7 +488,17 @@ class Home:
 
     # --- discovery --------------------------------------------------------------
     def _wanted(self) -> list[discovery.Wanted]:
-        return [discovery.Wanted(t.cfg.id, "tv", mac=t.cfg.mac, lan_mac=t.cfg.lan_mac) for t in self.tvs.values()] + [
+        return [
+            discovery.Wanted(
+                t.cfg.id,
+                "tv",
+                mac=t.cfg.mac,
+                lan_mac=t.cfg.lan_mac,
+                port=get_driver(t.cfg.brand).port,
+                brand=t.cfg.brand,
+            )
+            for t in self.tvs.values()
+        ] + [
             discovery.Wanted(b.cfg.id, "cast", mac=b.cfg.mac, uuid=b.cfg.uuid, port=b.cfg.port)
             for b in self.bars.values()
         ]
@@ -549,14 +508,26 @@ class Home:
             [self._local_ip()], [d.host for d in self.devices()], self.config.scan_subnets, self._adapters()
         )
 
+    def _discover_tvs(self, subnets: list[ipaddress.IPv4Network]) -> list[discovery.TvSighting]:
+        if self._find_tvs is not None:
+            return list(self._find_tvs(subnets))
+        seen: list[discovery.TvSighting] = []
+        for brand in drivers.all_brands().values():
+            for s in brand.discover(subnets):
+                brand_id = brand.id if (not s.brand or (s.brand == "samsung" and brand.id != "samsung")) else s.brand
+                if brand_id != s.brand:
+                    s = dataclasses.replace(s, brand=brand_id)
+                seen.append(s)
+        return sorted(seen, key=lambda t: (ipaddress.IPv4Address(t.host), t.brand))
+
     def scan_tvs(self) -> list[dict[str, Any]]:
-        """Every Samsung TV on the network, configured or not (for `find --all` and the setup wizard).
+        """Every TV on the network from all registered drivers, configured or not.
 
         Each entry says which configured TV it is (`configured`: id or None).
         """
         by_mac = {discovery.normalize_mac(t.cfg.mac): t.cfg.id for t in self.tvs.values() if t.cfg.mac}
         out = []
-        for s in self._find_tvs(self.subnets()):
+        for s in self._discover_tvs(self.subnets()):
             out.append(
                 {
                     "host": s.host,
@@ -568,6 +539,7 @@ class Home:
                     "note": s.note,
                     "note_code": s.note_code,
                     "configured": by_mac.get(s.mac),
+                    "brand": s.brand,
                 }
             )
         return out

@@ -65,3 +65,4 @@ class TvBrand:
     driver_cls: type[TvDriver]
     discover: Callable[[list[ipaddress.IPv4Network]], list[TvSighting]]
     identify: Callable[[str], dict[str, Any] | None]
+    port: int = 8001

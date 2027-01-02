@@ -17,16 +17,11 @@ from .. import discovery
 from ..catalog import app_catalog, normalize_key
 from ..config import TvConfig
 from ..wol import send_wol, subnet_broadcast
+from . import common
 from .base import TvBrand
+from .common import DeviceError, Identity, TextProgress
 
 log = logging.getLogger(__name__)
-
-
-def _devmod():
-    # Looked up lazily so tests monkeypatching tvpult.devices._port_open or cache constants keep working.
-    from .. import devices
-
-    return devices
 
 
 class SamsungTv:
@@ -38,7 +33,6 @@ class SamsungTv:
         keep_alive: bool = False,
         host: str | None = None,
     ):
-        devmod = _devmod()
         self.cfg = cfg
         self.host = host or cfg.host
         self._wifi_names = wifi_names or {}
@@ -58,7 +52,7 @@ class SamsungTv:
         self._last_app: dict[str, str] | None = None  # the app last seen on screen: asked first
         self._scan_at = 0.0  # when every app was last asked
         self._scan_running = threading.Lock()  # held while every app is asked in the background
-        self._identity = devmod._Identity()
+        self._identity = Identity()
         self._arp_fn = discovery.read_arp
         self.switched_off = False  # turned off from the remote: missing on purpose, not searched for
 
@@ -127,7 +121,7 @@ class SamsungTv:
 
     def online(self) -> bool:
         """Reachable *and* it is our TV."""
-        if not _devmod()._port_open(self.host, 8001):
+        if not common.port_open(self.host, 8001):
             return False
         if self._identity.fresh(self.host):
             return True
@@ -141,7 +135,7 @@ class SamsungTv:
         returned meanwhile), so a status request never waits for every catalog id. refresh=True: ask now."""
         if refresh or self._apps is None:
             return self._probe_apps()
-        if time.time() - self._apps_at >= _devmod().APP_CACHE_SECONDS and self._apps_refreshing.acquire(blocking=False):
+        if time.time() - self._apps_at >= common.APP_CACHE_SECONDS and self._apps_refreshing.acquire(blocking=False):
 
             def run() -> None:
                 try:
@@ -177,9 +171,8 @@ class SamsungTv:
 
         Returns None when the TV doesn't reply in time.
         """
-        devmod = _devmod()
         if not self.online():
-            raise devmod.DeviceError(code="offline", name=self.cfg.name)
+            raise DeviceError(code="offline", name=self.cfg.name)
         result: dict[str, Any] = {}
 
         def worker():
@@ -196,12 +189,12 @@ class SamsungTv:
                 self._ws = None  # abandon the stuck socket; a fresh one is opened next time
                 return None
         if "error" in result:
-            raise devmod.DeviceError(code="device_failed", name=self.cfg.name, detail=result["error"])
+            raise DeviceError(code="device_failed", name=self.cfg.name, detail=result["error"])
         return [{"id": str(a.get("appId")), "name": str(a.get("name"))} for a in result.get("apps") or []]
 
     def _visible(self, app: dict[str, str]) -> bool:
         try:
-            st = self._rest(f"applications/{app['id']}", timeout=_devmod().APP_CHECK_TIMEOUT)
+            st = self._rest(f"applications/{app['id']}", timeout=common.APP_CHECK_TIMEOUT)
         except requests.RequestException:
             return False
         return bool(st and st.get("visible"))
@@ -220,7 +213,7 @@ class SamsungTv:
             return self._last_app["name"]
         self._last_app = None
         now = time.time()
-        if now - self._scan_at < _devmod().APP_SCAN_SECONDS:
+        if now - self._scan_at < common.APP_SCAN_SECONDS:
             return None
         self._scan_at = now
         apps = self._apps or []
@@ -262,7 +255,7 @@ class SamsungTv:
             "wake_on_lan": self.cfg.wake_on_lan,
             "has_mac": bool(self.cfg.mac),
         }
-        if not _devmod()._port_open(self.host, 8001):
+        if not common.port_open(self.host, 8001):
             return out
         try:
             dev = self.info()
@@ -299,17 +292,16 @@ class SamsungTv:
     def _remote(self):
         from samsungtvws import SamsungTVWS
 
-        devmod = _devmod()
         if self._ws is None:
             paths.data_dir().mkdir(parents=True, exist_ok=True)
-            devmod._owner_only(self.cfg.token_file)  # tightens a token an older version left readable (#67)
+            common.owner_only(self.cfg.token_file)  # tightens a token an older version left readable (#67)
             # key_press_delay defaults to 1 s *after every key* in samsungtvws — that
             # was the remote's lag. We space multi-key sequences ourselves instead.
             self._ws = SamsungTVWS(
                 host=self.host,
                 port=8002,
                 token_file=str(self.cfg.token_file),
-                name=devmod.REMOTE_NAME,
+                name=common.REMOTE_NAME,
                 timeout=8,
                 key_press_delay=0,
             )
@@ -334,12 +326,11 @@ class SamsungTv:
                 self._ws = None
             finally:
                 self._lock.release()
-                _devmod()._owner_only(self.cfg.token_file)  # the TV may have re-issued it while connecting (#67)
+                common.owner_only(self.cfg.token_file)  # the TV may have re-issued it while connecting (#67)
 
         threading.Thread(target=go, daemon=True).start()
 
     def _with_remote(self, fn):
-        devmod = _devmod()
         with self._lock:
             try:
                 for attempt in (1, 2):
@@ -352,43 +343,41 @@ class SamsungTv:
                                 self._ws.close()
                         self._ws = None
                         if attempt == 2:
-                            raise devmod.DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
+                            raise DeviceError(code="device_failed", name=self.cfg.name, detail=e) from e
             finally:
-                devmod._owner_only(self.cfg.token_file)  # a TV that re-issued the token wrote it the library's way
+                common.owner_only(self.cfg.token_file)  # a TV that re-issued the token wrote it the library's way
 
     def _require_online(self) -> None:
-        devmod = _devmod()
         if not self.online():
             if self.wrong_device:
-                raise devmod.DeviceError(code="wrong_device", name=self.cfg.name, host=self.host)
+                raise DeviceError(code="wrong_device", name=self.cfg.name, host=self.host)
             if self._identity.reason:  # #55: no proof of identity — say which confirmation is missing
-                raise devmod.DeviceError(code=self._identity.reason, name=self.cfg.name)
-            raise devmod.DeviceError(code="offline", name=self.cfg.name)
+                raise DeviceError(code=self._identity.reason, name=self.cfg.name)
+            raise DeviceError(code="offline", name=self.cfg.name)
 
     def pair(self, timeout: float = 45) -> None:
         """Open the remote channel; the TV shows an Allow prompt the first time."""
         from samsungtvws import SamsungTVWS
 
-        devmod = _devmod()
         self._require_online()
         paths.data_dir().mkdir(parents=True, exist_ok=True)
         tv = SamsungTVWS(
             host=self.host,
             port=8002,
             token_file=str(self.cfg.token_file),
-            name=devmod.REMOTE_NAME,
+            name=common.REMOTE_NAME,
             timeout=timeout,
         )
         try:
             tv.open()
         except Exception as e:  # declined, timed out, connection dropped — all mean "not paired"
-            raise devmod.DeviceError(code="not_allowed", name=self.cfg.name, detail=e) from e
+            raise DeviceError(code="not_allowed", name=self.cfg.name, detail=e) from e
         finally:
             with contextlib.suppress(Exception):
                 tv.close()
-            devmod._owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
+            common.owner_only(self.cfg.token_file)  # a token written just now by the library (#67)
         if not self.cfg.token_file.exists():
-            raise devmod.DeviceError(code="no_token")
+            raise DeviceError(code="no_token")
 
     def send_keys(self, keys: list[str]) -> list[str]:
         norm = [normalize_key(k) for k in keys]
@@ -417,12 +406,11 @@ class SamsungTv:
         call keeps its own: a reconnect inside the call does not type twice, but the next request types
         from scratch.
         """
-        devmod = _devmod()
         if not text or len(text) > 256:
-            raise devmod.DeviceError(code="text_length")
+            raise DeviceError(code="text_length")
         self._require_online()
         if progress is None:
-            progress = devmod.TextProgress()  # a call on its own remembers what it typed (#56)
+            progress = TextProgress()  # a call on its own remembers what it typed (#56)
 
         def go(tv):
             # #56: typing and the confirming end_text() are separate steps. Once the text is through, a
@@ -440,15 +428,14 @@ class SamsungTv:
         return self._with_remote(go)
 
     def resolve_app(self, app: str) -> str:
-        devmod = _devmod()
         for a in self.installed_apps():
             if app.lower() in (a["alias"].lower(), a["name"].lower()):
                 return a["id"]
         if app in self._catalog:
-            raise devmod.DeviceError(code="app_not_installed", app=app, name=self.cfg.name)
+            raise DeviceError(code="app_not_installed", app=app, name=self.cfg.name)
         if app.isdigit() or "." in app:
             return app
-        raise devmod.DeviceError(code="unknown_app", app=app)
+        raise DeviceError(code="unknown_app", app=app)
 
     def launch(self, app: str) -> str:
         self._require_online()
@@ -483,7 +470,7 @@ class SamsungTv:
         try:
             return self.info().get("PowerState", "on")
         except (requests.RequestException, ValueError) as e:
-            raise _devmod().DeviceError(code="offline", name=self.cfg.name) from e
+            raise DeviceError(code="offline", name=self.cfg.name) from e
 
     def power_on(self) -> str:
         if self.online():
@@ -493,7 +480,7 @@ class SamsungTv:
             self.send_keys(["KEY_POWER"])  # 2022 sets in network standby
             return "woken from standby"
         if not self.cfg.wake_on_lan or not self.cfg.mac:
-            raise _devmod().DeviceError(code="no_wol", name=self.cfg.name)
+            raise DeviceError(code="no_wol", name=self.cfg.name)
         send_wol(self.cfg.mac, self.wol_targets())
         self.switched_off = False
         return "wake-on-lan sent"
@@ -514,10 +501,19 @@ class SamsungTv:
                     self._ws = None
 
 
+def _discover_samsung(subnets: list[ipaddress.IPv4Network]) -> list[discovery.TvSighting]:
+    return discovery.find_tvs(subnets)
+
+
+def _identify_samsung(host: str) -> dict[str, Any] | None:
+    return discovery.identify_tv(host)
+
+
 SAMSUNG = TvBrand(
     id="samsung",
     label="Samsung Tizen",
     driver_cls=SamsungTv,
-    discover=discovery.find_tvs,
-    identify=discovery.identify_tv,
+    discover=_discover_samsung,
+    identify=_identify_samsung,
+    port=discovery.TV_PORT,
 )
