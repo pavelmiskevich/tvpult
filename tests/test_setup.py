@@ -96,6 +96,7 @@ def _home(sightings, tvs=None):
         local_ip_fn=lambda: "192.168.1.20",
         adapters_fn=list,
         find_tvs_fn=lambda subnets: sightings,
+        find_casts_fn=lambda subnets: [],
     )
 
 
