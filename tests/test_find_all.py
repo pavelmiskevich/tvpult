@@ -185,7 +185,7 @@ def _fake_home_class(sightings):
                 local_ip_fn=lambda: "192.168.1.20",
                 adapters_fn=list,
                 find_tvs_fn=lambda s: sightings,
-                find_casts_fn=lambda: [],
+                find_casts_fn=lambda subnets: [],
             )
 
     return FakeHome

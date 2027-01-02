@@ -822,7 +822,7 @@ class Home:
         self._local_ip = local_ip_fn or discovery.default_local_ip
         self._adapters = adapters_fn or discovery.adapter_addresses
         self._find_tvs = find_tvs_fn or discovery.find_tvs
-        self._find_casts = find_casts_fn or discovery.find_casts
+        self._find_casts = find_casts_fn
         self._relocate_lock = threading.Lock()
         self._wall = time.time
         self._misses: dict[str, int] = {}  # device id -> background searches in a row that didn't find it
@@ -861,11 +861,32 @@ class Home:
         self._search = (token, candidates)  # one assignment: a token without its list is never published
         return [{**t, "cid": cid} for cid, t in candidates.items()]
 
+    def _cast_interfaces(self, subnets: list[ipaddress.IPv4Network]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in (self._local_ip(), *(ip for ip, _ in self._adapters())):
+            if not isinstance(raw, str) or raw in seen:
+                continue
+            try:
+                addr = ipaddress.IPv4Address(raw)
+            except ValueError:
+                continue
+            if discovery.is_private_lan(addr) and any(addr in net for net in subnets):
+                seen.add(raw)
+                out.append(raw)
+        return out
+
     def scan_casts(self) -> list[dict[str, Any]]:
         """Every Google Cast speaker/soundbar found via mDNS, configured or not (#13)."""
         by_uuid = {discovery.normalize_uuid(b.cfg.uuid): b.cfg.id for b in self.bars.values()}
+        subnets = self.subnets()
+        if self._find_casts is not None:
+            found = self._find_casts(subnets)
+        else:
+            ifaces = self._cast_interfaces(subnets)
+            found = discovery.find_casts(subnets, interfaces=ifaces or None)
         out = []
-        for s in self._find_casts():
+        for s in found:
             out.append(
                 {
                     "host": s.host,
@@ -898,39 +919,43 @@ class Home:
         c = candidates.get(cid)
         if c is None:
             raise DeviceError(code="not_in_search")
-        if c["configured"]:
-            return {"id": c["configured"], "already": True}
         if not c["confirmed"]:
             raise DeviceError(code=c.get("note_code") or "not_confirmed")
-        if self.config_error is not None:
-            raise DeviceError(code="config_broken")
-        existing = next(
-            (bar_id for bar_id, dev in self.bars.items() if discovery.normalize_uuid(dev.cfg.uuid) == c["uuid"]),
-            None,
-        )
-        if existing is not None:
-            c["configured"] = existing
-            return {"id": existing, "already": True}
-        clean = " ".join(name.split())[:40] or c["name"] or c["model"] or "Soundbar"
-        bar_id = paths.slugify(clean, taken={*self.tvs, *self.bars})
-        mac = ":".join(c["mac"][i : i + 2] for i in range(0, 12, 2)) if c["mac"] else ""
-        cfg = SoundbarConfig(
-            id=bar_id,
-            name=clean,
-            host=c["host"],
-            uuid=str(uuid.UUID(hex=c["uuid"])),
-            port=c["port"],
-            mac=mac,
-        )
-        self._write_config(paths.add_soundbar_to_config, cfg)
-        bar = CastSoundbar(cfg)
-        self.config.soundbars[bar_id] = cfg
-        self.bars[bar_id] = bar
-        c["configured"] = bar_id
-        self.book.hosts[bar_id] = cfg.host
-        with contextlib.suppress(OSError):
-            self.book.save()
-        return {"id": bar_id, "already": False}
+        with self._config_lock:
+            if self.config_error is not None:
+                raise DeviceError(code="config_broken")
+            if c["configured"]:
+                return {"id": c["configured"], "already": True}
+            existing = next(
+                (bar_id for bar_id, dev in self.bars.items() if discovery.normalize_uuid(dev.cfg.uuid) == c["uuid"]),
+                None,
+            )
+            if existing is not None:
+                c["configured"] = existing
+                return {"id": existing, "already": True}
+            clean = paths.clean_name(name) or paths.clean_name(c["name"]) or paths.clean_name(c["model"]) or "Soundbar"
+            bar_id = paths.slugify(clean, taken={*self.tvs, *self.bars})
+            mac = ":".join(c["mac"][i : i + 2] for i in range(0, 12, 2)) if c["mac"] else ""
+            cfg = SoundbarConfig(
+                id=bar_id,
+                name=clean,
+                host=c["host"],
+                uuid=str(uuid.UUID(hex=c["uuid"])),
+                port=c["port"],
+                mac=mac,
+            )
+            try:
+                paths.add_soundbar_to_config(cfg)
+            except (KeyError, ValueError, OSError, paths.ConfigError) as e:
+                raise DeviceError(code="config_not_changed", detail=e) from e
+            bar = CastSoundbar(cfg)
+            self.config.soundbars[bar_id] = cfg
+            self.bars[bar_id] = bar
+            c["configured"] = bar_id
+            self.book.hosts[bar_id] = cfg.host
+            with contextlib.suppress(OSError):
+                self.book.save()
+            return {"id": bar_id, "already": False}
 
     def setup_pair(self, cid: str, name: str, timeout: float = 45) -> dict[str, Any]:
         """Pair a candidate from the last scan, then add it to devices.toml (only after the TV said yes).

@@ -15,6 +15,7 @@ works first (Linux distributions often ship without `arp`).
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -24,7 +25,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -335,7 +336,7 @@ def _prop_text(props: dict[Any, Any], key: bytes) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
-def browse_cast_mdns(timeout: float = 2.0) -> list[dict[str, Any]]:
+def browse_cast_mdns(timeout: float = 2.0, *, interfaces: Sequence[str] | None = None) -> list[dict[str, Any]]:
     """Browse `_googlecast._tcp.local.` via zeroconf and return raw sighting dicts."""
     try:
         from zeroconf import IPVersion, ServiceBrowser, Zeroconf
@@ -353,59 +354,68 @@ def browse_cast_mdns(timeout: float = 2.0) -> list[dict[str, Any]]:
 
         def add_service(self, zc: Any, service_type: str, name: str) -> None:
             info = zc.get_service_info(service_type, name)
-            if info is None:
+            if info is None or not info.port:
                 return
             try:
                 addrs = info.parsed_scoped_addresses(version=IPVersion.V4Only)
             except TypeError:
                 addrs = info.parsed_scoped_addresses()
-            host = next((a.split("%", 1)[0] for a in addrs if ":" not in a), None)
-            if not host or not info.port:
+            hosts = list(dict.fromkeys(a.split("%", 1)[0] for a in addrs if ":" not in a))
+            if not hosts:
                 return
             props = info.properties or {}
-            found.append(
-                {
-                    "host": host,
-                    "port": int(info.port),
-                    "uuid": _prop_text(props, b"id"),
-                    "name": _prop_text(props, b"fn"),
-                    "model": _prop_text(props, b"md"),
-                }
-            )
+            common = {
+                "port": int(info.port),
+                "uuid": _prop_text(props, b"id"),
+                "name": _prop_text(props, b"fn"),
+                "model": _prop_text(props, b"md"),
+            }
+            for host in hosts:
+                found.append({"host": host, **common})
 
     try:
-        zc = Zeroconf()
-    except OSError:
+        zc = Zeroconf(interfaces=list(interfaces)) if interfaces else Zeroconf()
+    except (OSError, RuntimeError):
         log.debug("Cast mDNS browse unavailable", exc_info=True)
         return []
+    browser = None
     try:
-        ServiceBrowser(zc, CAST_MDNS_TYPE, _Listener())
+        browser = ServiceBrowser(zc, CAST_MDNS_TYPE, _Listener())
         if timeout > 0:
             time.sleep(timeout)
     except OSError:
         log.debug("Cast mDNS browse failed", exc_info=True)
     finally:
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                browser.cancel()
         zc.close()
     return found
 
 
 def find_casts(
+    subnets: Iterable[ipaddress.IPv4Network],
     *,
     browse_fn: Callable[..., list[dict[str, Any]]] | None = None,
     connect_fn: Callable[[str, int], bool] | None = None,
     arp_fn: Callable[[], dict[str, str]] | None = None,
+    interfaces: Sequence[str] | None = None,
 ) -> list[CastSighting]:
-    """Find reachable Google Cast devices on the local private network and confirm them via ARP (#13)."""
-    browse_fn = browse_fn or browse_cast_mdns
+    """Find reachable Google Cast devices inside `subnets` and confirm them via ARP (#13)."""
+    allowed = list(subnets)
+    if not allowed:
+        return []
     connect_fn = connect_fn or port_open
     arp_fn = arp_fn or read_arp
+    entries = browse_fn() if browse_fn is not None else browse_cast_mdns(interfaces=interfaces)
 
-    unique: dict[str, dict[str, Any]] = {}
-    for entry in browse_fn():
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    seen_endpoints: set[tuple[str, int, str]] = set()
+    for entry in entries:
         host = entry.get("host")
         port = entry.get("port")
         norm_uuid = normalize_uuid(entry.get("uuid") if isinstance(entry.get("uuid"), str) else None)
-        if not isinstance(host, str) or len(norm_uuid) != 32 or norm_uuid in unique:
+        if not isinstance(host, str) or len(norm_uuid) != 32:
             continue
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             continue
@@ -413,33 +423,40 @@ def find_casts(
             ip = ipaddress.IPv4Address(host)
         except ValueError:
             continue
-        if not is_private_lan(ip):
+        if not is_private_lan(ip) or not any(ip in net for net in allowed):
             continue
+        endpoint = (host, port, norm_uuid)
+        if endpoint in seen_endpoints:
+            continue
+        seen_endpoints.add(endpoint)
         if not connect_fn(host, port):
             continue
-        unique[norm_uuid] = {
-            "host": host,
-            "port": port,
-            "uuid": norm_uuid,
-            "name": entry.get("name") if isinstance(entry.get("name"), str) else "",
-            "model": entry.get("model") if isinstance(entry.get("model"), str) else "",
-        }
-    if not unique:
+        candidates.setdefault(norm_uuid, []).append(
+            {
+                "host": host,
+                "port": port,
+                "uuid": norm_uuid,
+                "name": entry.get("name") if isinstance(entry.get("name"), str) else "",
+                "model": entry.get("model") if isinstance(entry.get("model"), str) else "",
+            }
+        )
+    if not candidates:
         return []
     arp_by_ip = arp_fn()
     no_arp = "tv_arp_unavailable" if getattr(arp_by_ip, "available", True) is False else "cast_no_arp"
     seen: list[CastSighting] = []
-    for item in unique.values():
-        mac = arp_by_ip.get(item["host"], "")
+    for items in candidates.values():
+        chosen = next((item for item in items if arp_by_ip.get(item["host"])), items[0])
+        mac = arp_by_ip.get(chosen["host"], "")
         confirmed = bool(mac)
         code = "" if confirmed else no_arp
         seen.append(
             CastSighting(
-                item["host"],
-                item["port"],
-                item["uuid"],
-                item["name"],
-                item["model"],
+                chosen["host"],
+                chosen["port"],
+                chosen["uuid"],
+                chosen["name"],
+                chosen["model"],
                 mac,
                 confirmed,
                 str(TvpultError(code=code)) if code else "",

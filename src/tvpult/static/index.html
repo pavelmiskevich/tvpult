@@ -706,7 +706,8 @@ function castCandidateCard(c) {
     go.disabled = true; input.disabled = true;
     status.hidden = false; status.className = "wait";
     try {
-      await api("/api/setup/cast", { cid: c.cid, name: input.value.trim() || c.name || c.model || t("setup.cast_default") });
+      const fallback = (c.name || "").trim() || (c.model || "").trim() ? "" : t("setup.cast_default");
+      await api("/api/setup/cast", { cid: c.cid, name: input.value.trim() || fallback });
       status.className = "ok"; status.textContent = t("setup.cast_added");
       row.remove();
       $("setupDone").hidden = false;

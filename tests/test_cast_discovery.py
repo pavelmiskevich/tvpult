@@ -1,6 +1,10 @@
 """#13: automatic Google Cast discovery via mDNS, ARP identity check, wizard setup and CLI listing."""
 
+import ipaddress
+import threading
+import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -33,6 +37,7 @@ def test_find_casts_filters_private_valid_dedups_and_sorts():
         _entry(host="192.168.1.64", bar_uuid="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", name="Unreachable"),
     ]
     found = find_casts(
+        [ipaddress.IPv4Network("192.168.1.0/24")],
         browse_fn=lambda timeout=2.0: entries,
         connect_fn=lambda h, p: h != "192.168.1.64",
         arp_fn=lambda: {
@@ -46,15 +51,83 @@ def test_find_casts_filters_private_valid_dedups_and_sorts():
     assert found[0].uuid == discovery.normalize_uuid(BAR_UUID)
 
 
+def test_find_casts_rejects_private_ips_outside_allowed_subnets(monkeypatch):
+    probed = []
+    entries = [
+        _entry(host="10.8.0.5", bar_uuid="11111111-1111-4111-8111-000000000001", name="VPN"),
+        _entry(host="172.16.0.5", bar_uuid="22222222-2222-4222-8222-000000000002", name="Virtual"),
+        _entry(host="192.168.1.60", bar_uuid=BAR_UUID, name="LAN"),
+    ]
+    found = find_casts(
+        [ipaddress.IPv4Network("192.168.1.0/24")],
+        browse_fn=lambda: entries,
+        connect_fn=lambda h, p: probed.append((h, p)) or True,
+        arp_fn=lambda: {"192.168.1.60": normalize_mac(BAR_MAC)},
+    )
+    assert probed == [("192.168.1.60", 8009)]
+    assert [c.host for c in found] == ["192.168.1.60"]
+
+    called = []
+    assert (
+        find_casts(
+            [],
+            browse_fn=lambda: called.append("browse") or entries,
+            connect_fn=lambda h, p: called.append("connect") or True,
+            arp_fn=lambda: called.append("arp") or {},
+        )
+        == []
+    )
+    assert called == []
+
+    seen_call = {}
+
+    def fake_find_casts(subnets, **kwargs):
+        seen_call["subnets"] = list(subnets)
+        seen_call["interfaces"] = kwargs.get("interfaces")
+        return []
+
+    monkeypatch.setattr(discovery, "find_casts", fake_find_casts)
+    home = Home(
+        Config(),
+        local_ip_fn=lambda: "192.168.1.20",
+        adapters_fn=lambda: [("192.168.1.20", 24), ("10.8.0.2", 24), ("172.16.0.1", 24)],
+        find_tvs_fn=lambda subnets: [],
+    )
+    assert home.scan_casts() == []
+    assert seen_call["subnets"] == [ipaddress.IPv4Network("192.168.1.0/24")]
+    assert seen_call["interfaces"] == ["192.168.1.20"]
+
+
+def test_find_casts_deduplicates_after_arp_and_keeps_confirmed_ip():
+    entries = [
+        _entry(host="192.168.1.60", bar_uuid=BAR_UUID, name="First"),
+        _entry(host="192.168.1.61", bar_uuid=BAR_UUID.upper(), name="Second"),
+        _entry(host="192.168.1.60", bar_uuid=BAR_UUID, name="FirstDup"),
+    ]
+    probed = []
+    found = find_casts(
+        [ipaddress.IPv4Network("192.168.1.0/24")],
+        browse_fn=lambda: entries,
+        connect_fn=lambda h, p: probed.append((h, p)) or True,
+        arp_fn=lambda: {"192.168.1.61": normalize_mac(BAR_MAC)},
+    )
+    assert probed == [("192.168.1.60", 8009), ("192.168.1.61", 8009)]
+    assert len(found) == 1
+    assert found[0].host == "192.168.1.61"
+    assert found[0].confirmed is True
+    assert found[0].mac == normalize_mac(BAR_MAC)
+
+
 def test_find_casts_marks_unconfirmed_when_arp_missing_or_unavailable():
     class NoArp(dict):
         available = False
 
     entries = [_entry()]
-    no_entry = find_casts(browse_fn=lambda timeout=2.0: entries, connect_fn=lambda h, p: True, arp_fn=dict)
+    subnets = [ipaddress.IPv4Network("192.168.1.0/24")]
+    no_entry = find_casts(subnets, browse_fn=lambda timeout=2.0: entries, connect_fn=lambda h, p: True, arp_fn=dict)
     assert len(no_entry) == 1 and not no_entry[0].confirmed and no_entry[0].note_code == "cast_no_arp"
 
-    no_table = find_casts(browse_fn=lambda timeout=2.0: entries, connect_fn=lambda h, p: True, arp_fn=NoArp)
+    no_table = find_casts(subnets, browse_fn=lambda timeout=2.0: entries, connect_fn=lambda h, p: True, arp_fn=NoArp)
     assert len(no_table) == 1 and not no_table[0].confirmed and no_table[0].note_code == "tv_arp_unavailable"
 
 
@@ -62,38 +135,116 @@ def test_find_casts_marks_unconfirmed_when_arp_missing_or_unavailable():
 def test_browse_cast_mdns_reads_info_and_closes(monkeypatch):
     import zeroconf
 
-    closed = []
+    events = []
+    init_kwargs = []
 
     class FakeInfo:
         port = 8009
         properties = {b"id": BAR_UUID.encode(), b"fn": b"Soundbar", b"md": b"JBL Bar"}
 
         def parsed_scoped_addresses(self, version=None):
-            return ["192.168.1.60%eth0", "fe80::1"]
+            return ["10.8.0.5", "192.168.1.60%eth0", "fe80::1", "192.168.1.60"]
 
     class FakeZc:
+        def __init__(self, **kwargs):
+            init_kwargs.append(kwargs)
+
         def get_service_info(self, service_type, name):
             return FakeInfo()
 
         def close(self):
-            closed.append(True)
+            events.append("close")
 
     class FakeBrowser:
         def __init__(self, zc, service_type, listener):
             assert service_type == discovery.CAST_MDNS_TYPE
             listener.add_service(zc, service_type, "JBL._googlecast._tcp.local.")
 
+        def cancel(self):
+            events.append("cancel")
+
     monkeypatch.setattr(zeroconf, "Zeroconf", FakeZc)
     monkeypatch.setattr(zeroconf, "ServiceBrowser", FakeBrowser)
-    entries = discovery.browse_cast_mdns(timeout=0)
-    assert entries == [{"host": "192.168.1.60", "port": 8009, "uuid": BAR_UUID, "name": "Soundbar", "model": "JBL Bar"}]
-    assert closed == [True]
+    entries = discovery.browse_cast_mdns(timeout=0, interfaces=["192.168.1.20"])
+    assert entries == [
+        {"host": "10.8.0.5", "port": 8009, "uuid": BAR_UUID, "name": "Soundbar", "model": "JBL Bar"},
+        {"host": "192.168.1.60", "port": 8009, "uuid": BAR_UUID, "name": "Soundbar", "model": "JBL Bar"},
+    ]
+    assert init_kwargs == [{"interfaces": ["192.168.1.20"]}]
+    assert events == ["cancel", "close"]
+
+
+def test_browse_cast_mdns_cancels_real_service_browser_without_leaking_threads(monkeypatch):
+    import asyncio
+
+    import zeroconf
+    from zeroconf import DNSCache
+
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    created: list[zeroconf.ServiceBrowser] = []
+    real_browser = zeroconf.ServiceBrowser
+
+    class TrackingBrowser(real_browser):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    class FakeZc:
+        def __init__(self, **kwargs):
+            self.cache = DNSCache()
+            self.done = False
+            self.loop = loop
+            self.listeners = []
+
+        def async_add_listener(self, listener, question):
+            self.listeners.append(listener)
+
+        def async_remove_listener(self, listener):
+            if listener in self.listeners:
+                self.listeners.remove(listener)
+
+        def async_send(self, *args, **kwargs):
+            pass
+
+        def add_listener(self, listener, question):
+            self.async_add_listener(listener, question)
+
+        def remove_listener(self, listener):
+            self.async_remove_listener(listener)
+
+        def check_service(self, *args, **kwargs):
+            pass
+
+        def send(self, *args, **kwargs):
+            pass
+
+        def get_service_info(self, service_type, name):
+            return None
+
+        def close(self):
+            self.done = True
+
+    monkeypatch.setattr(zeroconf, "Zeroconf", FakeZc)
+    monkeypatch.setattr(zeroconf, "ServiceBrowser", TrackingBrowser)
+    try:
+        for _ in range(2):
+            assert discovery.browse_cast_mdns(timeout=0) == []
+        for browser in created:
+            browser.join(timeout=1.0)
+        assert len(created) == 2
+        assert [b for b in created if b.is_alive()] == []
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=1.0)
+        loop.close()
 
 
 def test_browse_cast_mdns_returns_empty_on_oserror(monkeypatch):
     import zeroconf
 
-    def boom():
+    def boom(**kwargs):
         raise OSError("multicast blocked")
 
     monkeypatch.setattr(zeroconf, "Zeroconf", boom)
@@ -131,17 +282,25 @@ def _home(sightings=(), bars=None):
         local_ip_fn=lambda: "192.168.1.20",
         adapters_fn=list,
         find_tvs_fn=lambda subnets: [],
-        find_casts_fn=lambda: list(sightings),
+        find_casts_fn=lambda subnets: list(sightings),
     )
 
 
-def _cast(host="192.168.1.60", bar_uuid=BAR_UUID, mac=BAR_MAC, confirmed=True, note_code=""):
+def _cast(
+    host="192.168.1.60",
+    bar_uuid=BAR_UUID,
+    mac=BAR_MAC,
+    confirmed=True,
+    note_code="",
+    name="Living Bar",
+    model="JBL",
+):
     return CastSighting(
         host,
         8009,
         discovery.normalize_uuid(bar_uuid),
-        "Living Bar",
-        "JBL",
+        name,
+        model,
         normalize_mac(mac),
         confirmed,
         "",
@@ -183,6 +342,73 @@ def test_setup_add_cast_rejects_stale_and_unconfirmed():
     assert api_err.value.status == 400 and api_err.value.code == "bad_cid"
 
 
+def test_setup_add_cast_concurrent_same_uuid_writes_once(monkeypatch):
+    home = _home([_cast()])
+    cid = home.setup_scan_casts()[0]["cid"]
+    real_add = config.add_soundbar_to_config
+    started = threading.Event()
+    calls = []
+
+    def slow_add(bar_cfg):
+        calls.append(bar_cfg.id)
+        started.set()
+        time.sleep(0.05)
+        real_add(bar_cfg)
+
+    monkeypatch.setattr(config, "add_soundbar_to_config", slow_add)
+    results = []
+    errors = []
+
+    def worker(label):
+        try:
+            results.append(home.setup_add_cast(cid, label))
+        except Exception as e:
+            errors.append(e)
+
+    t1 = threading.Thread(target=worker, args=("Bar A",))
+    t2 = threading.Thread(target=worker, args=("Bar B",))
+    t1.start()
+    assert started.wait(5)
+    t2.start()
+    t1.join(5)
+    t2.join(5)
+
+    assert not errors
+    assert len(calls) == 1
+    assert sorted(r["already"] for r in results) == [False, True]
+    assert len({r["id"] for r in results}) == 1
+    assert len(home.bars) == 1
+    assert len(load_config().soundbars) == 1
+
+
+def test_setup_add_cast_normalizes_long_mdns_name_and_rejects_overlong_input():
+    long_name = "  Very   Long   Living   Room   Soundbar   With   Subwoofer  "
+    home = _home([_cast(name=long_name, model="Fallback Model")])
+    cid = home.setup_scan_casts()[0]["cid"]
+    added = dispatch(home, "POST", "/api/setup/cast", {"cid": cid, "name": ""})
+    assert added["already"] is False
+    saved = load_config().soundbars[added["id"]]
+    assert saved.name == config.clean_name(long_name)
+    assert len(saved.name) == 40
+
+    long_model = "  Super   Ultra   Dolby   Atmos   Wireless   Soundbar   Model  "
+    home2 = _home([_cast(host="192.168.1.61", bar_uuid=BAR_UUID_2, mac=BAR_MAC_2, name="", model=long_model)])
+    cid2 = home2.setup_scan_casts()[0]["cid"]
+    added2 = dispatch(home2, "POST", "/api/setup/cast", {"cid": cid2, "name": ""})
+    saved2 = load_config().soundbars[added2["id"]]
+    assert saved2.name == config.clean_name(long_model)
+    assert len(saved2.name) == 40
+
+    with pytest.raises(ApiError) as api_err:
+        dispatch(home2, "POST", "/api/setup/cast", {"cid": cid2, "name": "x" * 41})
+    assert api_err.value.status == 400 and api_err.value.code == "bad_name"
+
+    page = (Path(__file__).resolve().parent.parent / "src" / "tvpult" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    assert "name: input.value.trim() || c.name" not in page
+
+
 def test_cli_find_shows_cast_devices(monkeypatch, capsys):
     sightings = [_cast()]
 
@@ -193,7 +419,7 @@ def test_cli_find_shows_cast_devices(monkeypatch, capsys):
                 local_ip_fn=lambda: "192.168.1.20",
                 adapters_fn=list,
                 find_tvs_fn=lambda s: [],
-                find_casts_fn=lambda: sightings,
+                find_casts_fn=lambda s: sightings,
             )
 
     use_lang("en")
